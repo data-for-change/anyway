@@ -28,13 +28,15 @@ def upgrade():
     DO $$
     DECLARE r RECORD;
     BEGIN
-      -- Drop constraints except primary keys
+      -- Drop constraints except primary keys and NOT NULL constraints.
+      -- PostgreSQL 18 stores NOT NULL as named constraints (contype 'n'); older versions don't,
+      -- so excluding 'n' keeps the pre-18 behavior (and avoids "column id is in a primary key").
       FOR r IN
         SELECT c.conname, n.nspname, t.relname
         FROM pg_constraint c
         JOIN pg_class t ON c.conrelid = t.oid
         JOIN pg_namespace n ON t.relnamespace = n.oid
-        WHERE t.relname = '{table}' AND n.nspname = 'public' AND c.contype <> 'p'
+        WHERE t.relname = '{table}' AND n.nspname = 'public' AND c.contype NOT IN ('p', 'n')
       LOOP
         EXECUTE format('ALTER TABLE %I.%I DROP CONSTRAINT IF EXISTS %I CASCADE', r.nspname, r.relname, r.conname);
       END LOOP;

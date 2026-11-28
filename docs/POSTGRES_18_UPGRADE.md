@@ -26,7 +26,7 @@ The anyway-side code changes (step 2) are on branch `claude/gallant-archimedes-n
 | Any push to `apps/anyway/**` in dfc-iac runs `.github/workflows/anyway.yml` → `bin/apps.py deploy_app anyway` → `docker compose up -d` on **all** services. The same goes for `apps-dfc2/**` and `anyway-dfc2.yml`. Every anyway merge to `master` also pushes `apps/anyway/.env`, which triggers a deploy. | **A dfc-iac commit is a production deploy.** Freeze anyway merges during the window. |
 | The PG 18 image keeps its data in `/var/lib/postgresql/18/docker` (`VOLUME /var/lib/postgresql`). It **refuses to start** if something is mounted at `/var/lib/postgresql/data`. | The current mount `/data/anyway/db/dbdata:/var/lib/postgresql/data` must change. |
 | A PG 18 server can't read a PG 15 data directory. | You need a data migration, not just an image bump. |
-| On a fresh data directory, `db_docker/restore_db.sh` runs automatically. It defaults to **today's partial dump** from the `dfc-anyway-partial-db-dumps` bucket (`ENV` in the Dockerfile). The partial dump has the users/roles tables empty. | If a new empty directory is pointed at production without a skip switch, prod comes up on a partial dump and looks healthy. Step 2 adds `DBRESTORE_SKIP`. |
+| On a fresh data directory, `db_docker/restore_db.sh` runs automatically. When `DBRESTORE_FILE_NAME` isn't set, it uses the **newest partial dump** in the `dfc-anyway-partial-db-dumps` bucket (`ENV` in the Dockerfile). The partial dump has the users/roles tables empty. | If a new empty directory is pointed at production without a skip switch, prod comes up on a partial dump and looks healthy. Step 2 adds `DBRESTORE_SKIP`. |
 | `restore_db.sh` is not executable, so the entrypoint **sources** it. Its `exit 1` (for example when AWS creds are missing) kills the first start. `restart: always` then brings up an empty DB. That's how local dev and CI work today. | Step 2 makes this explicit. |
 | Debian bullseye support ended on 2026-08-31, so the old `postgis/postgis:15-3.3` image only builds with the archive workaround from PR #2962. PR #2961 proposed staying on 15 by moving to bookworm. | Going straight to 18 (Debian 13 "trixie") fixes the build properly. |
 | **PostGIS 3.7 no longer ships `postgis_tiger_geocoder`.** The 15-3.3 image installed it, with `fuzzystrmatch`, in every new DB, so the production `anyway` DB most likely has it and its `tiger` / `tiger_data` schemas. The app doesn't use it: geocoding goes through Google Maps. | A restore into 18 fails on those objects. Steps 5 and 6 filter them out of `pg_restore`, and the automatic `restore_db.sh` lists them as errors you can ignore. Tested: see "Tested" below. |
@@ -138,7 +138,7 @@ Branch `claude/gallant-archimedes-nwlpao`, based on `new-cbs-format`. What it ch
 | `docker-compose.yml`, `docker-compose-tests.yml` | Mounted at `/var/lib/postgresql`. The volumes are renamed to `db_data_pg18` / `db_tests_data_pg18`, so nobody mounts an old PG 15 volume. |
 | `docs/DOCKER.md` | Volume name updated to `anyway_db_data_pg18`. |
 
-**Local dev after merging:** rebuild the DB image first (`docker compose build db`). Otherwise Compose may reuse an old local PG 15 `db:latest` image. Your DB starts fresh in the new `anyway_db_data_pg18` volume. It restores today's
+**Local dev after merging:** rebuild the DB image first (`docker compose build db`). Otherwise Compose may reuse an old local PG 15 `db:latest` image. Your DB starts fresh in the new `anyway_db_data_pg18` volume. It restores the newest
 partial dump if your `.env` has the `DBRESTORE_AWS_*` keys, and starts empty otherwise. Remove the old volume with
 `docker volume rm anyway_db_data` when you no longer need it.
 
@@ -172,7 +172,14 @@ PIN_DB_BACKUP_IMAGE=ghcr.io/data-for-change/anyway/db_backup:sha-<short>
 
 Merge it. The workflow redeploys and rewrites `/etc/cron.d/anyway-db-backup-cronjob`.
 
-**Check it the next day:**
+**Run one backup by hand right away.** Don't wait for the schedule: backups may be monthly (dfc-iac PR #24),
+so the next scheduled run could be weeks away. On the server:
+
+```bash
+cd ~/apps/anyway && docker compose run --rm db-backup-cronjob
+```
+
+It must end with `Great Success`. **Then check:**
 - The dump files in `dfc2-anyway-full-db-dumps` / `dfc2-anyway-partial-db-dumps` (prod: `dfc-anyway-*`) are present and about the same size as before.
 - Test-restore the partial dump into a throwaway container:
   ```bash
@@ -244,7 +251,7 @@ for the duration.
 **Password for the old server:** `PGPASSWORD` below is only used for `-h anyway-db`, the old PG 15 server. Local
 connections inside `db18` don't need it. `POSTGRES_PASSWORD` only applied when the old cluster was first created,
 and the old cluster was later loaded from a dump that set its own `postgres` password. So use the password the
-nightly backup uses: `DBDUMP_PASSWORD` from Vault (`projects/anyway/<prod|dfc2>/k8s-secret-db-backup`).
+backup job uses: `DBDUMP_PASSWORD` from Vault (`projects/anyway/<prod|dfc2>/k8s-secret-db-backup`).
 Check it before the rehearsal. Running `docker compose exec db psql -h anyway-db -U postgres -c 'select 1'` prompts for it and must print `1`.
 
 ```bash
@@ -326,7 +333,7 @@ On the server:
 cd ~/apps/anyway
 ```
 
-1. **Disable the nightly backup cron.** The cutover deploy in step 7 recreates it.
+1. **Disable the scheduled backup cron.** The cutover deploy in step 7 recreates it.
    ```bash
    sudo mv /etc/cron.d/anyway-db-backup-cronjob ~/anyway-db-backup-cronjob.disabled
    ```
@@ -463,8 +470,13 @@ Unfreeze anyway merges.
 
 ## 8. After the cutover
 
-- **The next morning:** check that the nightly dumps exist and have a sane size, and test-restore the partial dump into a
-  throwaway 18 container (see step 3).
+- **Right after the cutover:** run one backup by hand, so the first PG 18 backup doesn't wait for the schedule, which may be monthly:
+  ```bash
+  cd ~/apps/anyway && docker compose run --rm db-backup-cronjob
+  ```
+  It must end with `Great Success`. Check that the new dumps exist and have a sane size, and test-restore the partial
+  dump into a throwaway 18 container (see step 3).
+- **At the next scheduled run:** confirm the cron job itself produced dumps.
 - **For a few days:** watch DB logs for MD5 deprecation warnings and auth failures, and watch query speed.
   If queries are slow, run `ANALYZE` again.
 - **After 2 weeks or more of clean operation:**

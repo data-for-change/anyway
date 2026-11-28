@@ -9,6 +9,12 @@ PostgreSQL 18 / PostGIS 3.7. It covers both repos:
 
 Do the whole thing on **dfc2 first**, then repeat on production.
 
+**Branches:** the team works on `new-cbs-format`, which deploys to dfc2 (`apps-dfc2`).
+The anyway-side code changes (step 2) are on branch `claude/gallant-archimedes-nwlpao`, based on
+`new-cbs-format`, with a draft PR into `new-cbs-format`. They replace the DB part of PR #2961
+(the Postgres 15 + bookworm workaround) and the bullseye-archive workaround from PR #2962, and they keep
+#2961's restore error summary. `master` deploys to production (`apps`) and is behind `new-cbs-format`.
+
 ---
 
 ## 0. Background: read this before you start
@@ -22,6 +28,8 @@ Do the whole thing on **dfc2 first**, then repeat on production.
 | A PG 18 server can't read a PG 15 data directory. | You need a data migration, not just an image bump. |
 | On a fresh data directory, `db_docker/restore_db.sh` runs automatically. It defaults to **today's partial dump** from the `dfc-anyway-partial-db-dumps` bucket (`ENV` in the Dockerfile). The partial dump has the users/roles tables empty. | If a new empty directory is pointed at production without a skip switch, prod comes up on a partial dump and looks healthy. Step 2 adds `DBRESTORE_SKIP`. |
 | `restore_db.sh` is not executable, so the entrypoint **sources** it. Its `exit 1` (for example when AWS creds are missing) kills the first start. `restart: always` then brings up an empty DB. That's how local dev and CI work today. | Step 2 makes this explicit. |
+| Debian bullseye support ended on 2026-08-31, so the old `postgis/postgis:15-3.3` image only builds with the archive workaround from PR #2962. PR #2961 proposed staying on 15 by moving to bookworm. | Going straight to 18 (Debian 13 "trixie") fixes the build properly. |
+| **PostGIS 3.7 no longer ships `postgis_tiger_geocoder`.** The 15-3.3 image installed it, with `fuzzystrmatch`, in every new DB, so the production `anyway` DB most likely has it and its `tiger` / `tiger_data` schemas. The app doesn't use it: geocoding goes through Google Maps. | A restore into 18 fails on those objects. Steps 5 and 6 filter them out of `pg_restore`, and the automatic `restore_db.sh` lists them as errors you can ignore. Tested: see "Tested" below. |
 | `pg_dump` refuses to dump a server **newer** than itself. `pg_dump 18` can dump a 15 server. | Upgrade the backup image **before** the server. |
 | Dumps from `pg_dump` ≥ 17.6 / 18 contain `\restrict`, `\unrestrict` and `SET transaction_timeout`. Older `psql` and servers print errors on these and carry on. | After the upgrade, dev/CI must also use the 18 image or restores get noisy. Ship the dev change in the same PR. |
 | The server (`main_docker.tf`) has `/data` on a 500 GB gp3 EBS volume, an m6a.large (2 vCPU), a monthly AWS snapshot with only 1 kept, and port 9002 open to `0.0.0.0/0`. | Check disk space, take a manual snapshot before cutover, use `-j 2`, and re-check `pg_hba.conf`. |
@@ -56,6 +64,19 @@ docker compose exec db psql -U postgres -c "select datname, pg_size_pretty(pg_da
 docker compose exec db psql -U postgres -d anyway -c "select extname, extversion from pg_extension order by 1;"
 ```
 
+If `postgis_tiger_geocoder` is listed (expected), check that nobody loaded real geocoder data into it.
+These schemas are skipped by the restore in steps 5–6, and anything in them won't come over:
+
+```bash
+docker compose exec db psql -U postgres -d anyway -c "select table_schema, count(*) from information_schema.tables where table_schema like 'tiger%' group by 1;"
+```
+
+```bash
+docker compose exec db psql -U postgres -d anyway -c "select pg_size_pretty(sum(pg_total_relation_size(c.oid))) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname like 'tiger%';"
+```
+
+A few MB means only the default lookup tables, which is fine to drop. Gigabytes means someone loaded data. Stop and decide before going on.
+
 Roles still on MD5 passwords. These **will fail to log in** after the upgrade, which uses SCRAM:
 
 ```bash
@@ -89,70 +110,38 @@ than 15, stop and re-check this plan. The method still works, but the notes abou
 
 ---
 
-## 2. PR to `data-for-change/anyway`
+## 2. PR to `data-for-change/anyway` (done, draft PR into `new-cbs-format`)
 
-### 2.1 `db_docker/Dockerfile`
+Branch `claude/gallant-archimedes-nwlpao`, based on `new-cbs-format`. What it changes:
 
-- Change the base image to `postgis/postgis:18-3.7` and pin the digest. Use 3.7, not 3.5/3.6, which aren't updated any more.
-  ```bash
-  docker buildx imagetools inspect postgis/postgis:18-3.7
-  ```
-  ```dockerfile
-  FROM postgis/postgis:18-3.7@sha256:<digest>
-  ```
-- Leave the awscli install as it is. It works on trixie, but check the build.
+| File | Change |
+|---|---|
+| `db_docker/Dockerfile` | `postgis/postgis:18-3.7@sha256:57e61cca…` (PostgreSQL 18.7, PostGIS 3.7.0, Debian 13 trixie). |
+| `db_docker/backup.Dockerfile` | `postgres:18-trixie@sha256:64c8b0d3…` (pg_dump 18.7). The bullseye `ca-certificates` bootstrap hack from #2962 is removed. |
+| `db_docker/install-aws-cli.sh` | The bullseye archive `sed` lines are removed, because they would fail on trixie, which has no `/etc/apt/sources.list`. Only `ca-certificates curl unzip` and the awscli are installed. |
+| `db_docker/restore_db.sh` | `DBRESTORE_SKIP=yes` skips the restore. Missing AWS creds now skip with a warning instead of `exit 1`, which used to abort the first start and rely on `restart: always`. psql errors are collected and printed as a summary with a count, based on PR #2961. The restore still doesn't fail on SQL errors, because "already exists" and tiger errors are expected. |
+| `docker-compose.yml`, `docker-compose-tests.yml` | Mounted at `/var/lib/postgresql`. The volumes are renamed to `db_data_pg18` / `db_tests_data_pg18`, so nobody mounts an old PG 15 volume. |
+| `docs/DOCKER.md` | Volume name updated to `anyway_db_data_pg18`. |
 
-### 2.2 `db_docker/backup.Dockerfile`
+**Local dev after merging:** your DB starts fresh in the new `anyway_db_data_pg18` volume. It restores today's
+partial dump if your `.env` has the `DBRESTORE_AWS_*` keys, and starts empty otherwise. Remove the old volume with
+`docker volume rm anyway_db_data` when you no longer need it.
 
-```dockerfile
-FROM postgres:18.<x>@sha256:<digest>
-```
+**Tested** in a sandbox. The awscli/apt step wasn't tested there because the Debian mirrors were blocked, so GitHub CI covers it.
+- A fresh start with no AWS creds skips the restore, without a restart loop, and gives PG 18.7 with `postgis` and `postgis_topology` 3.7.0.
+- A mount at `/var/lib/postgresql/data` is refused by the image, as expected.
+- `DBRESTORE_SKIP=yes` skips the restore even with creds set.
+- A PG 15.1 / PostGIS 3.3 DB (with tiger) was dumped with pg_dump 18 the way `dumpdb.sh` does it, then restored by `restore_db.sh`. Data and views came over. The summary listed 6 tiger errors and 1 pre-existing `users_id_seq already exists`.
+- The step 5/6 `pg_restore -L` path (tiger filtered out) restored with **zero** errors.
 
-### 2.3 `db_docker/restore_db.sh`
-
-1. **Skip switch** at the very top. The script is sourced, so it uses `return`:
-   ```bash
-   if [ "${DBRESTORE_SKIP}" == "yes" ]; then
-     echo "DBRESTORE_SKIP=yes, skipping restore"
-     return 0 2>/dev/null || exit 0
-   fi
-   ```
-2. **Missing AWS creds should skip with a warning** (`return 0`) instead of `exit 1`. Local dev and CI then
-   start cleanly without depending on the crash-and-restart behaviour.
-3. **Don't report a failed restore as a success.** Today `psql -f` runs without `ON_ERROR_STOP` and `set -e`
-   doesn't see SQL errors. Send the psql output to a log and count the `ERROR` lines that are not
-   `already exists`. Print the count, and fail if it's above 0. Test this in CI with a real partial dump
-   before making it fatal. The PostGIS image creates `postgis`, `postgis_topology` and `tiger` objects on
-   first start, so some "already exists" noise is expected.
-
-### 2.4 Local dev / tests compose
-
-`docker-compose.yml` and `docker-compose-tests.yml`:
-
-```yaml
-    volumes:
-      - db_data_pg18:/var/lib/postgresql        # was: db_data:/var/lib/postgresql/data
-...
-volumes:
-  db_data_pg18:                                # renamed so nobody mounts an old PG15 volume
-```
-
-Do the same for `db_tests_data` → `db_tests_data_pg18`.
-
-### 2.5 Docs
-
-Add a note to `docs/DOCKER.md`: *"After pulling this change your local DB starts empty / re-restores.
-Remove the old volume with `docker volume rm anyway_db_data` when you no longer need it."*
-
-### 2.6 Merge
-
-CI (`Tests.yml`) builds the DB from the Dockerfile with a fresh volume, so it should pass as is.
-When the PR merges to `master`, `deploy.yml` publishes:
+**After merge to `new-cbs-format`**, `deploy.yml` publishes:
 
 - `ghcr.io/data-for-change/anyway/db:sha-<short>`
 - `ghcr.io/data-for-change/anyway/db_backup:sha-<short>`
 
-Write down `<short>`. **Neither image reaches the server yet.**
+Write down `<short>`. **Neither image reaches a server yet**, because `PIN_DB_*` in dfc-iac is only changed by hand.
+`master` (production code) gets these changes when `new-cbs-format` is merged into it. The production DB image
+can use the same `sha-<short>` tags either way.
 
 ---
 
@@ -243,12 +232,14 @@ rm -rf /dump/*
 time pg_dumpall -h anyway-db -U postgres --globals-only > /dump/globals.sql
 time pg_dump -h anyway-db -U postgres -d anyway -Fd -j 2 -f /dump/anyway.dir
 psql -U postgres -d postgres -f /dump/globals.sql > /dump/globals.log 2>&1
-time pg_restore -U postgres -d postgres -C -j 2 /dump/anyway.dir > /dump/restore.log 2>&1
+pg_restore -l /dump/anyway.dir | grep -vE " tiger(_data)? |postgis_tiger_geocoder" > /dump/restore.list
+time pg_restore -U postgres -d postgres -C -j 2 -L /dump/restore.list /dump/anyway.dir > /dump/restore.log 2>&1
 grep -h ERROR /dump/*.log | grep -v "already exists"
 time vacuumdb -U postgres --all --analyze-in-stages
 ```
 
 Notes:
+- The `restore.list` step leaves out `postgis_tiger_geocoder` and its `tiger` / `tiger_data` schemas, which PostGIS 3.7 no longer has (see step 1).
 - `-C` creates the `anyway` database from `template0`. That avoids the PostGIS objects the image puts into `postgres` / `template_postgis`.
 - If step 1 listed databases other than `anyway`, `postgres` and the templates, repeat `pg_dump` / `pg_restore` for each of them.
 - `globals.log` will contain `role "postgres" already exists`. That's expected.
@@ -341,7 +332,8 @@ cd ~/apps/anyway
    pg_dumpall -h anyway-db -U postgres --globals-only > /dump/globals.sql
    pg_dump -h anyway-db -U postgres -d anyway -Fd -j 2 -f /dump/anyway.dir
    psql -U postgres -d postgres -f /dump/globals.sql > /dump/globals.log 2>&1
-   pg_restore -U postgres -d postgres -C -j 2 /dump/anyway.dir > /dump/restore.log 2>&1
+   pg_restore -l /dump/anyway.dir | grep -vE " tiger(_data)? |postgis_tiger_geocoder" > /dump/restore.list
+   pg_restore -U postgres -d postgres -C -j 2 -L /dump/restore.list /dump/anyway.dir > /dump/restore.log 2>&1
    grep -h ERROR /dump/*.log | grep -v "already exists"
    vacuumdb -U postgres --all --analyze-in-stages
    ```

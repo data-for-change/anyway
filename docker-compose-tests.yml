@@ -26,10 +26,10 @@ services:
     image: ghcr.io/data-for-change/anyway/db:latest
     container_name: db-tests
     volumes:
-      - db_tests_data:/var/lib/postgresql/data
+      - db_tests_data_pg18:/var/lib/postgresql
     ports:
       - "9877:5432"
     restart: always
 
 volumes:
-  db_tests_data:
+  db_tests_data_pg18:

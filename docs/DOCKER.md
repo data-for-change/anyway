@@ -33,7 +33,7 @@ Instructions
 **For Mac:**
 
 **4.** If this is your first time installing ANYWAY Docker environment - move on to stage 5.
-Otherwise, to build an existing environment with the most updated DB, remove DB volume by running `docker volume rm anyway_db_data`.
+Otherwise, to build an existing environment with the most updated DB, remove DB volume by running `docker volume rm anyway_db_data_pg18`.
 Note - this will delete all of your local DB data!
 
 **5.** Anyway images stored on github package, to be able to pull the images you need to login to github using docker login.
@@ -91,7 +91,7 @@ Pick one option and continue to the instructions section **For Ubuntu**.
 **For Ubuntu:**
 
 **4.** If this is your first time installing ANYWAY Docker environment - move on to stage 5.
-Otherwise, to build an existing environment with the most updated DB, remove DB volume by running `sudo docker volume rm anyway_db_data`.
+Otherwise, to build an existing environment with the most updated DB, remove DB volume by running `sudo docker volume rm anyway_db_data_pg18`.
 Note - this will delete all of your local DB data!
 
 **5.** Anyway images stored on github package, to be able to pull the images you need to login to github using docker login.
@@ -226,7 +226,7 @@ Inside the bash terminal of anyway container - run the following to use postgres
 
 **Be careful with the following command** Remove the DB volume (this will delete all db data)
 
-    docker volume rm anyway_db_data
+    docker volume rm anyway_db_data_pg18
 
 **Be careful with the following command** Delete all docker unused images and all volumes
 

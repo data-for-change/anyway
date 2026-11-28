@@ -1,12 +1,6 @@
-# Pulled Dec. 4, 2022
-FROM postgres:15.1@sha256:766e8867182b474f02e48c7b1a556d12ddfa246138ddc748d70c891bf2873d82
-
-# This base image needs CA certificates before APT can use the HTTPS archives.
-RUN bootstrap_sources=$(mktemp) &&\
-    printf '%s\n' 'deb http://deb.debian.org/debian bullseye main' > "$bootstrap_sources" &&\
-    apt-get -o Dir::Etc::sourcelist="$bootstrap_sources" -o Dir::Etc::sourceparts=- update &&\
-    apt-get -o Dir::Etc::sourcelist="$bootstrap_sources" -o Dir::Etc::sourceparts=- install -y ca-certificates &&\
-    rm "$bootstrap_sources"
+# PostgreSQL 18.7 on Debian 13 "trixie", pulled Nov. 28, 2026.
+# pg_dump 18 can dump older servers (15) but not newer ones, so this must be >= the DB server version.
+FROM postgres:18-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
 
 COPY install-aws-cli.sh /tmp/install-aws-cli.sh
 RUN sh /tmp/install-aws-cli.sh && rm /tmp/install-aws-cli.sh

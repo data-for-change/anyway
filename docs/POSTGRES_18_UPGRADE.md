@@ -79,11 +79,24 @@ docker compose exec db psql -U postgres -d anyway -c "select pg_size_pretty(sum(
 
 A few MB means only the default lookup tables, which is fine to drop. Gigabytes means someone loaded data. Stop and decide before going on.
 
-Roles still on MD5 passwords. These **will fail to log in** after the upgrade, which uses SCRAM. Check especially the roles used by the app, anyway-etl/Airflow (`DATABASE_URL` / `SQLALCHEMY_URL` in Vault), the backup (`DBDUMP_USER`) and Redash:
+Roles still on MD5 passwords. Check especially the roles used by the app, anyway-etl/Airflow (`DATABASE_URL` / `SQLALCHEMY_URL` in Vault), the backup (`DBDUMP_USER`) and Redash:
 
 ```bash
 docker compose exec db psql -U postgres -c "select rolname from pg_authid where rolcanlogin and rolpassword like 'md5%';"
 ```
+
+The default `pg_hba.conf` in both the old and the new image uses `scram-sha-256`, so MD5 roles can only log in
+today if `pg_hba.conf` was customized to `md5`. On a fresh 18 cluster with the default `pg_hba.conf` they **will fail**.
+
+**If any are listed, re-hash them on the 15 server now, before any dump**, with the *same* password from Vault.
+Clients don't change. PG 15 stores it as SCRAM, which works with both `md5` and `scram-sha-256` rules in `pg_hba.conf`,
+and every later dump (`globals.sql`) then carries SCRAM:
+
+```bash
+docker compose exec db psql -U postgres -c "ALTER ROLE <name> PASSWORD '<same password from vault>';"
+```
+
+Then re-run the MD5 query above. It must return no rows.
 
 Non-default server settings. **These are not carried by a dump**:
 
@@ -222,6 +235,18 @@ more WAL on heavy ETL writes. Pick one before the first start of `db18`. Changin
 This measures how long the restore takes and finds errors while 15 is still serving traffic.
 Run it all inside `db18`, which has the 18 client tools.
 
+**Timing:** `pg_dump` holds share locks on every table until it finishes. The weekly `cbs` Airflow DAG runs
+`TRUNCATE` on the `*_hebrew` tables (anyway-etl `cbs/import_to_datastore.py`). If the DAG runs during the dump,
+the `TRUNCATE` waits, app reads of those tables queue behind it, and a parallel dump worker can fail with
+`could not obtain lock`. Run the rehearsal when the `cbs` DAG isn't scheduled, or pause it in the Airflow UI
+for the duration.
+
+**Password for the old server:** `PGPASSWORD` below is only used for `-h anyway-db`, the old PG 15 server. Local
+connections inside `db18` don't need it. `POSTGRES_PASSWORD` only applied when the old cluster was first created,
+and the old cluster was later loaded from a dump that set its own `postgres` password. So use the password the
+nightly backup uses: `DBDUMP_PASSWORD` from Vault (`projects/anyway/<prod|dfc2>/k8s-secret-db-backup`).
+Check it before the rehearsal. Running `docker compose exec db psql -h anyway-db -U postgres -c 'select 1'` prompts for it and must print `1`.
+
 ```bash
 docker compose exec db18 bash
 ```
@@ -229,14 +254,14 @@ docker compose exec db18 bash
 Inside the container:
 
 ```bash
-export PGPASSWORD="$POSTGRES_PASSWORD"
+read -rsp "old server postgres password (DBDUMP_PASSWORD): " PGPASSWORD; echo; export PGPASSWORD
 rm -rf /dump/*
 time pg_dumpall -h anyway-db -U postgres --globals-only > /dump/globals.sql
 time pg_dump -h anyway-db -U postgres -d anyway -Fd -j 2 -f /dump/anyway.dir
 psql -U postgres -d postgres -f /dump/globals.sql > /dump/globals.log 2>&1
 pg_restore -l /dump/anyway.dir | grep -vE " tiger(_data)? |postgis_tiger_geocoder" > /dump/restore.list
-time pg_restore -U postgres -d postgres -C -j 2 -L /dump/restore.list /dump/anyway.dir > /dump/restore.log 2>&1
-grep -h ERROR /dump/*.log | grep -v "already exists"
+time pg_restore -U postgres -d postgres -C -j 2 -L /dump/restore.list /dump/anyway.dir > /dump/restore.log 2>&1; echo "pg_restore exit code: $?"
+grep -hi error /dump/*.log | grep -v "already exists"
 time vacuumdb -U postgres --all --analyze-in-stages
 ```
 
@@ -245,6 +270,8 @@ Notes:
 - `-C` creates the `anyway` database from `template0`. That avoids the PostGIS objects the image puts into `postgres` / `template_postgis`.
 - If step 1 listed databases other than `anyway`, `postgres` and the templates, repeat `pg_dump` / `pg_restore` for each of them.
 - `globals.log` will contain `role "postgres" already exists`. That's expected.
+- `grep -i` also catches client-side failures such as `pg_restore: error: …` and `psql: error: …`. A non-zero `pg_restore` exit code means the restore isn't complete, even if the grep looks clean.
+- Optional: the 3.3 tiger extension added `tiger` to the DB's `search_path`. The schema no longer exists, so this is harmless. To tidy it up: `psql -U postgres -c "ALTER DATABASE anyway SET search_path = \"\$user\", public, topology;"`.
 - **Any other `ERROR` line has to be understood before the real window.**
 
 ### Verify the rehearsal
@@ -279,7 +306,7 @@ Re-apply the settings from step 1 and test them on `db18`:
 - **`pg_hba.conf`:** edit `/var/lib/postgresql/18/docker/pg_hba.conf`, then run `select pg_reload_conf();`.
 - **Tuning settings:** these go into the compose `command:` in step 7, for example
   `command: ["postgres", "-c", "shared_buffers=2GB", ...]`.
-- **MD5 roles from step 1:** reset the password from Vault with `ALTER ROLE <name> PASSWORD '<from vault>';`.
+- **MD5 roles:** there should be none, because step 1 re-hashed them on the 15 server. If `globals.log` shows `WARNING: setting an MD5-encrypted password`, a role was missed. Fix it on the **15 server** as in step 1. Fixing it only on `db18` would be undone by the next `globals.sql`.
 
 Optional app smoke test against 18: temporarily run an app container with
 `DATABASE_URL=postgresql://...@anyway-db18/anyway`, and point a Redash test data source at it.
@@ -328,19 +355,20 @@ cd ~/apps/anyway
    docker compose exec db18 bash
    ```
    ```bash
-   export PGPASSWORD="$POSTGRES_PASSWORD"
+   read -rsp "old server postgres password (DBDUMP_PASSWORD): " PGPASSWORD; echo; export PGPASSWORD
    rm -rf /dump/*
    psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS anyway WITH (FORCE);"
    pg_dumpall -h anyway-db -U postgres --globals-only > /dump/globals.sql
    pg_dump -h anyway-db -U postgres -d anyway -Fd -j 2 -f /dump/anyway.dir
    psql -U postgres -d postgres -f /dump/globals.sql > /dump/globals.log 2>&1
    pg_restore -l /dump/anyway.dir | grep -vE " tiger(_data)? |postgis_tiger_geocoder" > /dump/restore.list
-   pg_restore -U postgres -d postgres -C -j 2 -L /dump/restore.list /dump/anyway.dir > /dump/restore.log 2>&1
-   grep -h ERROR /dump/*.log | grep -v "already exists"
+   pg_restore -U postgres -d postgres -C -j 2 -L /dump/restore.list /dump/anyway.dir > /dump/restore.log 2>&1; echo "pg_restore exit code: $?"
+   grep -hi error /dump/*.log | grep -v "already exists"
    vacuumdb -U postgres --all --analyze-in-stages
    ```
-   Re-apply the `pg_hba.conf` and role-password changes from step 5 if you did them on the rehearsal cluster.
-   `pg_hba.conf` survives the `DROP DATABASE`; role passwords come back from `globals.sql`.
+   `pg_hba.conf` changes from step 5 survive the `DROP DATABASE`.
+   Role passwords are replaced by `globals.sql`. That's correct as long as step 1 re-hashed MD5 roles on the 15 server.
+   Check with `psql -U postgres -c "select rolname from pg_authid where rolpassword like 'md5%';"`, which must return no rows.
 
 6. **Verify**, using the queries from step 5. This time the row counts must match **exactly**, because nothing was writing.
 
@@ -426,7 +454,7 @@ Then check the services:
 Undo the manual cron move from step 6.1. The deploy has already recreated the cron file:
 
 ```bash
-ls /etc/cron.d/anyway-db-backup-cronjob && rm ~/anyway-db-backup-cronjob.disabled
+ls /etc/cron.d/anyway-db-backup-cronjob && sudo rm ~/anyway-db-backup-cronjob.disabled
 ```
 
 Unfreeze anyway merges.

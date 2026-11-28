@@ -34,6 +34,7 @@ Instructions
 
 **4.** If this is your first time installing ANYWAY Docker environment - move on to stage 5.
 Otherwise, to build an existing environment with the most updated DB, remove DB volume by running `docker volume rm anyway_db_data_pg18`.
+If you're coming from the old PostgreSQL 15 setup, also rebuild the DB image (`docker compose build db`) and remove the old volume (`docker volume rm anyway_db_data`).
 Note - this will delete all of your local DB data!
 
 **5.** Anyway images stored on github package, to be able to pull the images you need to login to github using docker login.
@@ -92,6 +93,7 @@ Pick one option and continue to the instructions section **For Ubuntu**.
 
 **4.** If this is your first time installing ANYWAY Docker environment - move on to stage 5.
 Otherwise, to build an existing environment with the most updated DB, remove DB volume by running `sudo docker volume rm anyway_db_data_pg18`.
+If you're coming from the old PostgreSQL 15 setup, also rebuild the DB image (`sudo docker compose build db`) and remove the old volume (`sudo docker volume rm anyway_db_data`).
 Note - this will delete all of your local DB data!
 
 **5.** Anyway images stored on github package, to be able to pull the images you need to login to github using docker login.

@@ -31,6 +31,7 @@ The anyway-side code changes (step 2) are on branch `claude/gallant-archimedes-n
 | Debian bullseye support ended on 2026-08-31, so the old `postgis/postgis:15-3.3` image only builds with the archive workaround from PR #2962. PR #2961 proposed staying on 15 by moving to bookworm. | Going straight to 18 (Debian 13 "trixie") fixes the build properly. |
 | **PostGIS 3.7 no longer ships `postgis_tiger_geocoder`.** The 15-3.3 image installed it, with `fuzzystrmatch`, in every new DB, so the production `anyway` DB most likely has it and its `tiger` / `tiger_data` schemas. The app doesn't use it: geocoding goes through Google Maps. | A restore into 18 fails on those objects. Steps 5 and 6 filter them out of `pg_restore`, and the automatic `restore_db.sh` lists them as errors you can ignore. Tested: see "Tested" below. |
 | **anyway-etl** (`data-for-change/anyway-etl`) is only a DB client: SQLAlchemy 1.3.17 + psycopg2 2.8.6 (libpq supports SCRAM), plain SQL (`TRUNCATE`, `INSERT … SELECT`, `ST_SetSRID`, `ST_MakePoint`), connecting via `SQLALCHEMY_URL` to the `anyway-db` hostname. It installs anyway code from `anyway-master-commit.txt`, which anyway's `deploy.yml` updates automatically. Airflow's own `airflow-db` (`postgres:13`) is a separate database. | **No change needed in anyway-etl.** Stop Airflow during the window (step 6). Make sure the DB role in its `DATABASE_URL` isn't on MD5 (step 1). |
+| If the automatic `restore_db.sh` restore fails (dump missing from S3, `gzip`/`psql` error), the entrypoint aborts. `restart: always` then finds an initialized data dir and starts **an empty or half-restored DB that looks healthy**. This is old behavior, not caused by the upgrade. | Never rely on the automatic restore for prod/dfc2: the runbook sets `DBRESTORE_SKIP=yes` and restores by hand. For dev: if the DB looks empty, check `docker logs db` for `failed`, then remove the volume and start again. |
 | `pg_dump` refuses to dump a server **newer** than itself. `pg_dump 18` can dump a 15 server. | Upgrade the backup image **before** the server. |
 | Dumps from `pg_dump` ≥ 17.6 / 18 contain `\restrict`, `\unrestrict` and `SET transaction_timeout`. Older `psql` and servers print errors on these and carry on. | After the upgrade, dev/CI must also use the 18 image or restores get noisy. Ship the dev change in the same PR. |
 | The server (`main_docker.tf`) has `/data` on a 500 GB gp3 EBS volume, an m6a.large (2 vCPU), a monthly AWS snapshot with only 1 kept, and port 9002 open to `0.0.0.0/0`. | Check disk space, take a manual snapshot before cutover, use `-j 2`, and re-check `pg_hba.conf`. |
@@ -124,7 +125,7 @@ Branch `claude/gallant-archimedes-nwlpao`, based on `new-cbs-format`. What it ch
 | `docker-compose.yml`, `docker-compose-tests.yml` | Mounted at `/var/lib/postgresql`. The volumes are renamed to `db_data_pg18` / `db_tests_data_pg18`, so nobody mounts an old PG 15 volume. |
 | `docs/DOCKER.md` | Volume name updated to `anyway_db_data_pg18`. |
 
-**Local dev after merging:** your DB starts fresh in the new `anyway_db_data_pg18` volume. It restores today's
+**Local dev after merging:** rebuild the DB image first (`docker compose build db`). Otherwise Compose may reuse an old local PG 15 `db:latest` image. Your DB starts fresh in the new `anyway_db_data_pg18` volume. It restores today's
 partial dump if your `.env` has the `DBRESTORE_AWS_*` keys, and starts empty otherwise. Remove the old volume with
 `docker volume rm anyway_db_data` when you no longer need it.
 
@@ -251,7 +252,7 @@ Notes:
 Still inside `db18`:
 
 ```bash
-psql -h anyway-db -U postgres -d anyway -At -c "select format('select %L, count(*) from %I.%I;', schemaname||'.'||relname, schemaname, relname) from pg_stat_user_tables order by 1" > /dump/count.sql
+psql -h anyway-db -U postgres -d anyway -At -c "select format('select %L, count(*) from %I.%I;', schemaname||'.'||relname, schemaname, relname) from pg_stat_user_tables where schemaname not like 'tiger%' order by 1" > /dump/count.sql
 psql -h anyway-db -U postgres -d anyway -At -f /dump/count.sql > /dump/counts_old.txt
 psql -U postgres -d anyway -At -f /dump/count.sql > /dump/counts_new.txt
 diff /dump/counts_old.txt /dump/counts_new.txt
@@ -329,7 +330,7 @@ cd ~/apps/anyway
    ```bash
    export PGPASSWORD="$POSTGRES_PASSWORD"
    rm -rf /dump/*
-   psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS anyway;"
+   psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS anyway WITH (FORCE);"
    pg_dumpall -h anyway-db -U postgres --globals-only > /dump/globals.sql
    pg_dump -h anyway-db -U postgres -d anyway -Fd -j 2 -f /dump/anyway.dir
    psql -U postgres -d postgres -f /dump/globals.sql > /dump/globals.log 2>&1
@@ -453,6 +454,7 @@ This applies only while the old directory `/data/anyway/db/dbdata` still exists.
    cd ~/apps/anyway && docker compose stop db
    ```
 2. Revert dfc-iac PR #3. `db` goes back to the old image and `/data/anyway/db/dbdata:/var/lib/postgresql/data`. Merge it so it deploys.
+   The revert also brings back the temporary `db18` service, which starts again on `/data/anyway/db18`. That's harmless, because it's a different directory and has no port. Stop it with `docker compose stop db18`, or revert only the `db` block.
 3. **Data written to the 18 DB after cutover is lost**, unless you dump it from 18 and load it back by hand.
 4. If the old directory is damaged, use the `pre-pg18-final_` dump or the EBS snapshot from step 6.
 

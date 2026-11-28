@@ -1,0 +1,479 @@
+# Upgrading the anyway DB to PostgreSQL 18
+
+Runbook for moving the main `anyway` database from PostgreSQL 15 / PostGIS 3.3 to
+PostgreSQL 18 / PostGIS 3.7. It covers both repos:
+
+- **anyway** (`data-for-change/anyway`) builds the DB image (`db_docker/Dockerfile`) and the
+  backup image (`db_docker/backup.Dockerfile`).
+- **dfc-iac** (`data-for-change/dfc-iac`) runs production (`apps/anyway`) and dfc2 (`apps-dfc2/anyway`).
+
+Do the whole thing on **dfc2 first**, then repeat on production.
+
+---
+
+## 0. Background: read this before you start
+
+| Fact | Why it matters |
+|---|---|
+| Production runs `PIN_DB_IMAGE=ghcr.io/hasadna/anyway/db:sha-6dfd43b` and `PIN_DB_BACKUP_IMAGE=ghcr.io/hasadna/anyway/db_backup:sha-6dfd43b` (`apps/anyway/.env`). That commit isn't in the current anyway history. | We assume it is PG 15, but **check it** in step 1. |
+| `bin/update_anyway_env.py` (called by anyway's `deploy.yml`) never touches `PIN_DB_*`. | Merging the anyway PR does **not** change the production DB. Only a manual edit in dfc-iac does. |
+| Any push to `apps/anyway/**` in dfc-iac runs `.github/workflows/anyway.yml` → `bin/apps.py deploy_app anyway` → `docker compose up -d` on **all** services. The same goes for `apps-dfc2/**` and `anyway-dfc2.yml`. Every anyway merge to `master` also pushes `apps/anyway/.env`, which triggers a deploy. | **A dfc-iac commit is a production deploy.** Freeze anyway merges during the window. |
+| The PG 18 image keeps its data in `/var/lib/postgresql/18/docker` (`VOLUME /var/lib/postgresql`). It **refuses to start** if something is mounted at `/var/lib/postgresql/data`. | The current mount `/data/anyway/db/dbdata:/var/lib/postgresql/data` must change. |
+| A PG 18 server can't read a PG 15 data directory. | You need a data migration, not just an image bump. |
+| On a fresh data directory, `db_docker/restore_db.sh` runs automatically. It defaults to **today's partial dump** from the `dfc-anyway-partial-db-dumps` bucket (`ENV` in the Dockerfile). The partial dump has the users/roles tables empty. | If a new empty directory is pointed at production without a skip switch, prod comes up on a partial dump and looks healthy. Step 2 adds `DBRESTORE_SKIP`. |
+| `restore_db.sh` is not executable, so the entrypoint **sources** it. Its `exit 1` (for example when AWS creds are missing) kills the first start. `restart: always` then brings up an empty DB. That's how local dev and CI work today. | Step 2 makes this explicit. |
+| `pg_dump` refuses to dump a server **newer** than itself. `pg_dump 18` can dump a 15 server. | Upgrade the backup image **before** the server. |
+| Dumps from `pg_dump` ≥ 17.6 / 18 contain `\restrict`, `\unrestrict` and `SET transaction_timeout`. Older `psql` and servers print errors on these and carry on. | After the upgrade, dev/CI must also use the 18 image or restores get noisy. Ship the dev change in the same PR. |
+| The server (`main_docker.tf`) has `/data` on a 500 GB gp3 EBS volume, an m6a.large (2 vCPU), a monthly AWS snapshot with only 1 kept, and port 9002 open to `0.0.0.0/0`. | Check disk space, take a manual snapshot before cutover, use `-j 2`, and re-check `pg_hba.conf`. |
+
+**Method chosen:** logical dump/restore (`pg_dump -Fd` / `pg_restore -j`) into a new data
+directory, done blue/green. We don't use `pg_upgrade` for three reasons. The PG 18 image has no PostGIS 3.3
+libraries. The Debian base changes (bullseye → trixie, new glibc), which means reindexing every text index. And a dump/restore rebuilds the indexes and leaves the old directory untouched for rollback.
+
+---
+
+## 1. Inventory: read-only, on both prod and dfc2
+
+SSH to the server, then:
+
+```bash
+cd ~/apps/anyway
+```
+
+```bash
+docker compose exec db psql -U postgres -c "select version();"
+```
+
+```bash
+docker compose exec db psql -U postgres -d anyway -c "select postgis_full_version();"
+```
+
+```bash
+docker compose exec db psql -U postgres -c "select datname, pg_size_pretty(pg_database_size(datname)) from pg_database order by 1;"
+```
+
+```bash
+docker compose exec db psql -U postgres -d anyway -c "select extname, extversion from pg_extension order by 1;"
+```
+
+Roles still on MD5 passwords. These **will fail to log in** after the upgrade, which uses SCRAM:
+
+```bash
+docker compose exec db psql -U postgres -c "select rolname from pg_authid where rolcanlogin and rolpassword like 'md5%';"
+```
+
+Non-default server settings. **These are not carried by a dump**:
+
+```bash
+docker compose exec db psql -U postgres -c "select name, setting, source, sourcefile from pg_settings where source not in ('default','override','client','session','environment variable') order by 1;"
+```
+
+```bash
+docker compose exec db bash -c 'cat $PGDATA/pg_hba.conf | grep -v "^#" | grep -v "^$"; echo ---; cat $PGDATA/postgresql.auto.conf'
+```
+
+Who connects to the DB. Note the Redash host/IP and anything coming in on port 9002:
+
+```bash
+docker compose exec db psql -U postgres -c "select usename, datname, client_addr, application_name, count(*) from pg_stat_activity group by 1,2,3,4;"
+```
+
+Disk. You need free space for roughly **2× the DB size** (dump + new data dir), with the old directory still in place:
+
+```bash
+df -h /data && sudo du -sh /data/anyway/db/dbdata
+```
+
+Write all the results down. Steps 4–7 depend on them. If `version()` turns out to be anything other
+than 15, stop and re-check this plan. The method still works, but the notes about the backup image change.
+
+---
+
+## 2. PR to `data-for-change/anyway`
+
+### 2.1 `db_docker/Dockerfile`
+
+- Change the base image to `postgis/postgis:18-3.7` and pin the digest. Use 3.7, not 3.5/3.6, which aren't updated any more.
+  ```bash
+  docker buildx imagetools inspect postgis/postgis:18-3.7
+  ```
+  ```dockerfile
+  FROM postgis/postgis:18-3.7@sha256:<digest>
+  ```
+- Leave the awscli install as it is. It works on trixie, but check the build.
+
+### 2.2 `db_docker/backup.Dockerfile`
+
+```dockerfile
+FROM postgres:18.<x>@sha256:<digest>
+```
+
+### 2.3 `db_docker/restore_db.sh`
+
+1. **Skip switch** at the very top. The script is sourced, so it uses `return`:
+   ```bash
+   if [ "${DBRESTORE_SKIP}" == "yes" ]; then
+     echo "DBRESTORE_SKIP=yes, skipping restore"
+     return 0 2>/dev/null || exit 0
+   fi
+   ```
+2. **Missing AWS creds should skip with a warning** (`return 0`) instead of `exit 1`. Local dev and CI then
+   start cleanly without depending on the crash-and-restart behaviour.
+3. **Don't report a failed restore as a success.** Today `psql -f` runs without `ON_ERROR_STOP` and `set -e`
+   doesn't see SQL errors. Send the psql output to a log and count the `ERROR` lines that are not
+   `already exists`. Print the count, and fail if it's above 0. Test this in CI with a real partial dump
+   before making it fatal. The PostGIS image creates `postgis`, `postgis_topology` and `tiger` objects on
+   first start, so some "already exists" noise is expected.
+
+### 2.4 Local dev / tests compose
+
+`docker-compose.yml` and `docker-compose-tests.yml`:
+
+```yaml
+    volumes:
+      - db_data_pg18:/var/lib/postgresql        # was: db_data:/var/lib/postgresql/data
+...
+volumes:
+  db_data_pg18:                                # renamed so nobody mounts an old PG15 volume
+```
+
+Do the same for `db_tests_data` → `db_tests_data_pg18`.
+
+### 2.5 Docs
+
+Add a note to `docs/DOCKER.md`: *"After pulling this change your local DB starts empty / re-restores.
+Remove the old volume with `docker volume rm anyway_db_data` when you no longer need it."*
+
+### 2.6 Merge
+
+CI (`Tests.yml`) builds the DB from the Dockerfile with a fresh volume, so it should pass as is.
+When the PR merges to `master`, `deploy.yml` publishes:
+
+- `ghcr.io/data-for-change/anyway/db:sha-<short>`
+- `ghcr.io/data-for-change/anyway/db_backup:sha-<short>`
+
+Write down `<short>`. **Neither image reaches the server yet.**
+
+---
+
+## 3. dfc-iac PR #1: backup image to 18, still on the PG 15 server
+
+`pg_dump 18` can dump a 15 server, so this is safe and takes backups off the cutover path.
+
+In `apps-dfc2/anyway/.env` first, and later in `apps/anyway/.env`:
+
+```
+PIN_DB_BACKUP_IMAGE=ghcr.io/data-for-change/anyway/db_backup:sha-<short>
+```
+
+Merge it. The workflow redeploys and rewrites `/etc/cron.d/anyway-db-backup-cronjob`.
+
+**Check it the next day:**
+- The dump files in `dfc2-anyway-full-db-dumps` / `dfc2-anyway-partial-db-dumps` (prod: `dfc-anyway-*`) are present and about the same size as before.
+- Test-restore the partial dump into a throwaway container:
+  ```bash
+  docker run -d --name pg18test -e POSTGRES_PASSWORD=x -e DBRESTORE_SKIP=yes ghcr.io/data-for-change/anyway/db:sha-<short>
+  ```
+  Then `aws s3 cp` the dump in, `gunzip` it, and run `psql -f` with the output going to a log. Grep the log for errors.
+
+Leave the PG 15 server running like this for a few days.
+
+---
+
+## 4. dfc-iac PR #2: add a parallel `db18` service (no downtime)
+
+In `apps-dfc2/anyway/.env` add:
+
+```
+PIN_DB18_IMAGE=ghcr.io/data-for-change/anyway/db:sha-<short>
+```
+
+In `apps-dfc2/anyway/compose.yaml` add the service below. **Don't change `db`.**
+
+```yaml
+  db18:
+    hostname: anyway-db18
+    image: ${PIN_DB18_IMAGE}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      DBRESTORE_SKIP: "yes"          # REQUIRED: otherwise it auto-restores a partial dump
+      # POSTGRES_INITDB_ARGS: "--no-data-checksums"   # decide: PG18 enables checksums by default
+    env_file:
+      - ./secrets/db.env              # same POSTGRES_PASSWORD as the old db
+    volumes:
+      - /data/anyway/db18:/var/lib/postgresql
+      - /data/anyway/db18-dump:/dump
+    tmpfs:
+      - /dev/shm:size=1024m
+    networks: [dfc]
+    # no ports: not exposed until cutover
+```
+
+Merge it. Then on the server, check that the new container started with an empty cluster:
+
+```bash
+cd ~/apps/anyway && docker compose logs db18 | tail -20
+```
+
+```bash
+docker compose exec db18 psql -U postgres -c "select version();"
+```
+
+**Checksums:** PG 18 turns on data checksums by default. They catch corruption, at the cost of a little
+more WAL on heavy ETL writes. Pick one before the first start of `db18`. Changing it later means another initdb.
+
+---
+
+## 5. Rehearsal on the live server (no downtime)
+
+This measures how long the restore takes and finds errors while 15 is still serving traffic.
+Run it all inside `db18`, which has the 18 client tools.
+
+```bash
+docker compose exec db18 bash
+```
+
+Inside the container:
+
+```bash
+export PGPASSWORD="$POSTGRES_PASSWORD"
+rm -rf /dump/*
+time pg_dumpall -h anyway-db -U postgres --globals-only > /dump/globals.sql
+time pg_dump -h anyway-db -U postgres -d anyway -Fd -j 2 -f /dump/anyway.dir
+psql -U postgres -d postgres -f /dump/globals.sql > /dump/globals.log 2>&1
+time pg_restore -U postgres -d postgres -C -j 2 /dump/anyway.dir > /dump/restore.log 2>&1
+grep -h ERROR /dump/*.log | grep -v "already exists"
+time vacuumdb -U postgres --all --analyze-in-stages
+```
+
+Notes:
+- `-C` creates the `anyway` database from `template0`. That avoids the PostGIS objects the image puts into `postgres` / `template_postgis`.
+- If step 1 listed databases other than `anyway`, `postgres` and the templates, repeat `pg_dump` / `pg_restore` for each of them.
+- `globals.log` will contain `role "postgres" already exists`. That's expected.
+- **Any other `ERROR` line has to be understood before the real window.**
+
+### Verify the rehearsal
+
+Still inside `db18`:
+
+```bash
+psql -h anyway-db -U postgres -d anyway -At -c "select format('select %L, count(*) from %I.%I;', schemaname||'.'||relname, schemaname, relname) from pg_stat_user_tables order by 1" > /dump/count.sql
+psql -h anyway-db -U postgres -d anyway -At -f /dump/count.sql > /dump/counts_old.txt
+psql -U postgres -d anyway -At -f /dump/count.sql > /dump/counts_new.txt
+diff /dump/counts_old.txt /dump/counts_new.txt
+```
+
+During the rehearsal the live DB keeps receiving writes, so small differences in tables the ETL writes to are fine.
+**A table that is empty or missing is not.**
+
+```bash
+psql -U postgres -d anyway -c "select postgis_full_version();"
+```
+
+```bash
+psql -U postgres -d anyway -c "select * from alembic_version;"
+```
+
+The `alembic_version` row must match the old DB.
+
+```bash
+psql -U postgres -d anyway -c "select extname, extversion from pg_extension order by 1;"
+```
+
+Re-apply the settings from step 1 and test them on `db18`:
+- **`pg_hba.conf`:** edit `/var/lib/postgresql/18/docker/pg_hba.conf`, then run `select pg_reload_conf();`.
+- **Tuning settings:** these go into the compose `command:` in step 7, for example
+  `command: ["postgres", "-c", "shared_buffers=2GB", ...]`.
+- **MD5 roles from step 1:** reset the password from Vault with `ALTER ROLE <name> PASSWORD '<from vault>';`.
+
+Optional app smoke test against 18: temporarily run an app container with
+`DATABASE_URL=postgresql://...@anyway-db18/anyway`, and point a Redash test data source at it.
+
+**Write down how long dump + restore + analyze took.** That's your downtime estimate.
+
+---
+
+## 6. Maintenance window: actual migration
+
+Announce the window. **Freeze merges to anyway `master`** (and `new-cbs-format` for dfc2), and don't push to
+dfc-iac `apps/anyway/**`. Any of those redeploys everything mid-window.
+
+On the server:
+
+```bash
+cd ~/apps/anyway
+```
+
+1. **Disable the nightly backup cron.** The cutover deploy in step 7 recreates it.
+   ```bash
+   sudo mv /etc/cron.d/anyway-db-backup-cronjob ~/anyway-db-backup-cronjob.disabled
+   ```
+
+2. **Stop everything that writes.** The app runs alembic on start, so keep the same app image throughout.
+   ```bash
+   docker compose stop airflow-scheduler airflow-webserver anyway-main anyway-secondary nginx
+   ```
+   Then check that nothing else is connected (Redash, external clients on port 9002):
+   ```bash
+   docker compose exec db psql -U postgres -c "select usename, client_addr, application_name from pg_stat_activity where datname='anyway';"
+   ```
+
+3. **Take a final PG 15 safety dump to S3** under a distinct name. This uses the 18 backup image from step 3.
+   ```bash
+   docker compose run --rm -e DBDUMP_S3_FILE_PREFIX=pre-pg18-final_ db-backup-cronjob
+   ```
+   Check that `<date>_pre-pg18-final_anyway.pgdump.gz` is in the full-dumps bucket. Also check that no S3
+   lifecycle rule will expire it in the next few weeks.
+
+4. **Take a manual EBS snapshot** of the `main-docker` data volume (500 GB, `/dev/sdf`) in the AWS console.
+   The automatic snapshot is monthly with only 1 kept, so don't rely on it.
+
+5. **Real dump and restore** into `db18`: the same commands as step 5, starting with a drop of the rehearsal DB.
+   ```bash
+   docker compose exec db18 bash
+   ```
+   ```bash
+   export PGPASSWORD="$POSTGRES_PASSWORD"
+   rm -rf /dump/*
+   psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS anyway;"
+   pg_dumpall -h anyway-db -U postgres --globals-only > /dump/globals.sql
+   pg_dump -h anyway-db -U postgres -d anyway -Fd -j 2 -f /dump/anyway.dir
+   psql -U postgres -d postgres -f /dump/globals.sql > /dump/globals.log 2>&1
+   pg_restore -U postgres -d postgres -C -j 2 /dump/anyway.dir > /dump/restore.log 2>&1
+   grep -h ERROR /dump/*.log | grep -v "already exists"
+   vacuumdb -U postgres --all --analyze-in-stages
+   ```
+   Re-apply the `pg_hba.conf` and role-password changes from step 5 if you did them on the rehearsal cluster.
+   `pg_hba.conf` survives the `DROP DATABASE`; role passwords come back from `globals.sql`.
+
+6. **Verify**, using the queries from step 5. This time the row counts must match **exactly**, because nothing was writing.
+
+7. **Stop and remove `db18`, and stop the old `db`.**
+   ```bash
+   docker compose stop db18 db && docker compose rm -f db18
+   ```
+   > ⚠️ Never let two Postgres containers run on `/data/anyway/db18` at the same time. That can corrupt
+   > the cluster. `db18` must be gone before the cutover deploy starts `db` on the same directory.
+
+---
+
+## 7. dfc-iac PR #3: cutover
+
+The `db` service now points at the new directory and image, and the temporary `db18` service is removed.
+
+`apps-dfc2/anyway/.env`:
+
+```
+PIN_DB_IMAGE=ghcr.io/data-for-change/anyway/db:sha-<short>
+```
+
+Remove the `PIN_DB18_IMAGE` line.
+
+`apps-dfc2/anyway/compose.yaml`, the `db` service:
+
+```yaml
+  db:
+    hostname: anyway-db
+    image: ${PIN_DB_IMAGE:-ghcr.io/data-for-change/anyway/db:latest}
+    restart: unless-stopped
+    # command: ["postgres", "-c", "<setting>=<value>"]   # tuning from step 1, if any
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      DBRESTORE_SKIP: "yes"
+    env_file:
+      - ./secrets/db.env
+    volumes:
+      - /data/anyway/db18:/var/lib/postgresql      # was /data/anyway/db/dbdata:/var/lib/postgresql/data
+    tmpfs:
+      - /dev/shm:size=1024m
+    networks: [dfc]
+    ports:
+      - "9002:5432"
+```
+
+Delete the `db18` service block. Merge it. The workflow runs `docker compose up -d` for everything
+and re-installs the backup cron.
+
+### Right after the deploy
+
+```bash
+cd ~/apps/anyway && docker compose ps
+```
+
+```bash
+docker compose logs db | tail -30
+```
+
+```bash
+docker compose exec db psql -U postgres -c "select version();"
+```
+
+```bash
+docker compose exec anyway-main getent hosts anyway-db
+```
+
+`getent` must return exactly one address, the new container's.
+
+```bash
+docker compose logs anyway-main | tail -50
+```
+
+There must be no alembic errors.
+
+Then check the services:
+- The site loads (dfc2: `www.dfc2.anyway.co.il`; prod: `www.anyway.co.il`), including the newsflash and infographics pages.
+- Airflow: trigger one light DAG and watch it finish.
+- Redash: run a query on the anyway data source as the `redash` read-only user.
+- `safety-data.*` and `reports.*` work.
+
+Undo the manual cron move from step 6.1. The deploy has already recreated the cron file:
+
+```bash
+ls /etc/cron.d/anyway-db-backup-cronjob && rm ~/anyway-db-backup-cronjob.disabled
+```
+
+Unfreeze anyway merges.
+
+---
+
+## 8. After the cutover
+
+- **The next morning:** check that the nightly dumps exist and have a sane size, and test-restore the partial dump into a
+  throwaway 18 container (see step 3).
+- **For a few days:** watch DB logs for MD5 deprecation warnings and auth failures, and watch query speed.
+  If queries are slow, run `ANALYZE` again.
+- **After 2 weeks or more of clean operation:**
+  ```bash
+  sudo rm -rf /data/anyway/db/dbdata /data/anyway/db18-dump
+  ```
+  Keep the `pre-pg18-final_` dump longer.
+
+## 9. Rollback
+
+This applies only while the old directory `/data/anyway/db/dbdata` still exists.
+
+1. On the server:
+   ```bash
+   cd ~/apps/anyway && docker compose stop db
+   ```
+2. Revert dfc-iac PR #3. `db` goes back to the old image and `/data/anyway/db/dbdata:/var/lib/postgresql/data`. Merge it so it deploys.
+3. **Data written to the 18 DB after cutover is lost**, unless you dump it from 18 and load it back by hand.
+4. If the old directory is damaged, use the `pre-pg18-final_` dump or the EBS snapshot from step 6.
+
+## 10. Production
+
+When dfc2 has run cleanly for a few days, repeat **steps 1 and 3–9** against `apps/anyway/`
+(buckets `dfc-anyway-*`, Vault paths `projects/anyway/prod/...`, host `www.anyway.co.il`).
+Use the timings from the dfc2 rehearsal to plan the production window.
+
+## 11. Follow-ups (separate tickets, not blockers)
+
+- `airflow-db` is on `postgres:13`, which reached end of life in November 2025 (`apps/*/anyway/compose.yaml`).
+- The Redash metadata DB is on `postgres:9.6` (`apps/redash/compose.yaml`).
+- The Terraform state DB is on `postgres:14` (`apps/cluster-admin/compose.yaml`).
+- The app image is Ubuntu 20.04 (end of life) with `postgresql-client` 12 and `psycopg2==2.8.5`. It works with 18, but should be upgraded.
+- Port 9002 (anyway DB) is open to `0.0.0.0/0` in `modules/dfc/main_docker.tf`. Restrict it to known clients.
+- `deploy.yml` still uses `docker.pkg.github.com` and `docker/build-push-action@v1`. Move to `ghcr.io` and a current action version.

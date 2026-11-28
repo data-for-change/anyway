@@ -30,6 +30,7 @@ The anyway-side code changes (step 2) are on branch `claude/gallant-archimedes-n
 | `restore_db.sh` is not executable, so the entrypoint **sources** it. Its `exit 1` (for example when AWS creds are missing) kills the first start. `restart: always` then brings up an empty DB. That's how local dev and CI work today. | Step 2 makes this explicit. |
 | Debian bullseye support ended on 2026-08-31, so the old `postgis/postgis:15-3.3` image only builds with the archive workaround from PR #2962. PR #2961 proposed staying on 15 by moving to bookworm. | Going straight to 18 (Debian 13 "trixie") fixes the build properly. |
 | **PostGIS 3.7 no longer ships `postgis_tiger_geocoder`.** The 15-3.3 image installed it, with `fuzzystrmatch`, in every new DB, so the production `anyway` DB most likely has it and its `tiger` / `tiger_data` schemas. The app doesn't use it: geocoding goes through Google Maps. | A restore into 18 fails on those objects. Steps 5 and 6 filter them out of `pg_restore`, and the automatic `restore_db.sh` lists them as errors you can ignore. Tested: see "Tested" below. |
+| **anyway-etl** (`data-for-change/anyway-etl`) is only a DB client: SQLAlchemy 1.3.17 + psycopg2 2.8.6 (libpq supports SCRAM), plain SQL (`TRUNCATE`, `INSERT … SELECT`, `ST_SetSRID`, `ST_MakePoint`), connecting via `SQLALCHEMY_URL` to the `anyway-db` hostname. It installs anyway code from `anyway-master-commit.txt`, which anyway's `deploy.yml` updates automatically. Airflow's own `airflow-db` (`postgres:13`) is a separate database. | **No change needed in anyway-etl.** Stop Airflow during the window (step 6). Make sure the DB role in its `DATABASE_URL` isn't on MD5 (step 1). |
 | `pg_dump` refuses to dump a server **newer** than itself. `pg_dump 18` can dump a 15 server. | Upgrade the backup image **before** the server. |
 | Dumps from `pg_dump` ≥ 17.6 / 18 contain `\restrict`, `\unrestrict` and `SET transaction_timeout`. Older `psql` and servers print errors on these and carry on. | After the upgrade, dev/CI must also use the 18 image or restores get noisy. Ship the dev change in the same PR. |
 | The server (`main_docker.tf`) has `/data` on a 500 GB gp3 EBS volume, an m6a.large (2 vCPU), a monthly AWS snapshot with only 1 kept, and port 9002 open to `0.0.0.0/0`. | Check disk space, take a manual snapshot before cutover, use `-j 2`, and re-check `pg_hba.conf`. |
@@ -77,7 +78,7 @@ docker compose exec db psql -U postgres -d anyway -c "select pg_size_pretty(sum(
 
 A few MB means only the default lookup tables, which is fine to drop. Gigabytes means someone loaded data. Stop and decide before going on.
 
-Roles still on MD5 passwords. These **will fail to log in** after the upgrade, which uses SCRAM:
+Roles still on MD5 passwords. These **will fail to log in** after the upgrade, which uses SCRAM. Check especially the roles used by the app, anyway-etl/Airflow (`DATABASE_URL` / `SQLALCHEMY_URL` in Vault), the backup (`DBDUMP_USER`) and Redash:
 
 ```bash
 docker compose exec db psql -U postgres -c "select rolname from pg_authid where rolcanlogin and rolpassword like 'md5%';"

@@ -10,10 +10,22 @@ PostgreSQL 18 / PostGIS 3.7. It covers both repos:
 Do the whole thing on **dfc2 first**, then repeat on production.
 
 **Branches:** the team works on `new-cbs-format`, which deploys to dfc2 (`apps-dfc2`).
-The anyway-side code changes (step 2) are on branch `claude/gallant-archimedes-nwlpao`, based on
-`new-cbs-format`, with a draft PR into `new-cbs-format`. They replace the DB part of PR #2961
-(the Postgres 15 + bookworm workaround) and the bullseye-archive workaround from PR #2962, and they keep
-#2961's restore error summary. `master` deploys to production (`apps`) and is behind `new-cbs-format`.
+The anyway-side code changes (step 2) are in PR #2964 (branch `claude/gallant-archimedes-nwlpao`). It targets
+`new-cbs-format` and is **stacked on PR #2965** (newest complete dump for local restores). They replace the DB
+part of PR #2961 (the Postgres 15 + bookworm workaround) and the bullseye-archive workaround from PR #2962, and
+they keep #2961's restore error summary. `master` deploys to production (`apps`) and is behind `new-cbs-format`.
+
+### Merge order (all related PRs)
+
+| # | PR | What | Why at this point |
+|---|---|---|---|
+| 1 | dfc-iac #27 | Deploy workflows only from `main` | Today any branch push deploys to the servers. That's how #24's monthly backup schedule went live by accident on 2026-11-28. Open review point: the manual "Run workflow" button can still deploy any branch, so restrict it to `main` too. |
+| 2 | anyway #2965 | Local restore uses the newest **complete** partial dump instead of today's | Independent and small. Needed before #24, because with monthly dumps "today's dump" almost never exists. |
+| 3 | anyway #2964 | PG 18 images, the migration fix, this runbook | Stacked on #2965. Until #2965 merges, #2964's diff also shows #2965's commit. If #2965 is **squash**-merged, rebase #2964 first: `git rebase --onto origin/new-cbs-format 436c0e17`. Merging #2964 changes no server. |
+| 4 | dfc-iac #24 | Monthly dumps, 1-year S3 expiry, one-time thinning of daily dumps | After #2965. Then `terraform apply`, a thinning dry run, and the real delete. |
+| 5 | dfc-iac #25 | Uptime and backup monitors | Right after #24: with a 1-year expiry, backups that stop silently would eventually leave the buckets empty. |
+| 6 | dfc-iac PRs from this runbook (steps 3, 4, 7) | The actual PG 18 migration | dfc2 first, then production. Doesn't depend on 4–5, so those can also come later. |
+| 7 | dfc-iac #26 | dfc2 instance type m6a.large → t3a.large | Last, and **never between the step 5 rehearsal and the step 6 window**: on t3a the rehearsal timings no longer hold, and a long `pg_restore`/`vacuumdb` at 100% CPU bills surplus CPU credits. |
 
 ---
 
@@ -26,7 +38,7 @@ The anyway-side code changes (step 2) are on branch `claude/gallant-archimedes-n
 | Any push to `apps/anyway/**` in dfc-iac runs `.github/workflows/anyway.yml` → `bin/apps.py deploy_app anyway` → `docker compose up -d` on **all** services. The same goes for `apps-dfc2/**` and `anyway-dfc2.yml`. Every anyway merge to `master` also pushes `apps/anyway/.env`, which triggers a deploy. | **A dfc-iac commit is a production deploy.** Freeze anyway merges during the window. |
 | The PG 18 image keeps its data in `/var/lib/postgresql/18/docker` (`VOLUME /var/lib/postgresql`). It **refuses to start** if something is mounted at `/var/lib/postgresql/data`. | The current mount `/data/anyway/db/dbdata:/var/lib/postgresql/data` must change. |
 | A PG 18 server can't read a PG 15 data directory. | You need a data migration, not just an image bump. |
-| On a fresh data directory, `db_docker/restore_db.sh` runs automatically. When `DBRESTORE_FILE_NAME` isn't set, it uses the **newest partial dump** in the `dfc-anyway-partial-db-dumps` bucket (`ENV` in the Dockerfile). The partial dump has the users/roles tables empty. | If a new empty directory is pointed at production without a skip switch, prod comes up on a partial dump and looks healthy. Step 2 adds `DBRESTORE_SKIP`. |
+| On a fresh data directory, `db_docker/restore_db.sh` runs automatically. When `DBRESTORE_FILE_NAME` isn't set, it uses the **newest complete partial dump** in the `dfc-anyway-partial-db-dumps` bucket (`ENV` in the Dockerfile). Complete means both the partial and the `_partial_schema` file exist and are at least 1 KB (PR #2965). If there is none, it warns and starts empty. The partial dump has the users/roles tables empty. | If a new empty directory is pointed at production without a skip switch, prod comes up on a partial dump and looks healthy. Step 2 adds `DBRESTORE_SKIP`. |
 | `restore_db.sh` is not executable, so the entrypoint **sources** it. Its `exit 1` (for example when AWS creds are missing) kills the first start. `restart: always` then brings up an empty DB. That's how local dev and CI work today. | Step 2 makes this explicit. |
 | Debian bullseye support ended on 2026-08-31, so the old `postgis/postgis:15-3.3` image only builds with the archive workaround from PR #2962. PR #2961 proposed staying on 15 by moving to bookworm. | Going straight to 18 (Debian 13 "trixie") fixes the build properly. |
 | **PostGIS 3.7 no longer ships `postgis_tiger_geocoder`.** The 15-3.3 image installed it, with `fuzzystrmatch`, in every new DB, so the production `anyway` DB most likely has it and its `tiger` / `tiger_data` schemas. The app doesn't use it: geocoding goes through Google Maps. | A restore into 18 fails on those objects. Steps 5 and 6 filter them out of `pg_restore`, and the automatic `restore_db.sh` lists them as errors you can ignore. Tested: see "Tested" below. |
@@ -134,11 +146,11 @@ Branch `claude/gallant-archimedes-nwlpao`, based on `new-cbs-format`. What it ch
 | `db_docker/Dockerfile` | `postgis/postgis:18-3.7@sha256:57e61cca…` (PostgreSQL 18.7, PostGIS 3.7.0, Debian 13 trixie). |
 | `db_docker/backup.Dockerfile` | `postgres:18-trixie@sha256:64c8b0d3…` (pg_dump 18.7). The bullseye `ca-certificates` bootstrap hack from #2962 is removed. |
 | `db_docker/install-aws-cli.sh` | The bullseye archive `sed` lines are removed, because they would fail on trixie, which has no `/etc/apt/sources.list`. Only `ca-certificates curl unzip` and the awscli are installed. |
-| `db_docker/restore_db.sh` | `DBRESTORE_SKIP=yes` skips the restore. Missing AWS creds now skip with a warning instead of `exit 1`, which used to abort the first start and rely on `restart: always`. psql errors are collected and printed as a summary with a count, based on PR #2961. The restore still doesn't fail on SQL errors, because "already exists" and tiger errors are expected. |
+| `db_docker/restore_db.sh` | `DBRESTORE_SKIP=yes` skips the restore. Missing AWS creds now skip with a warning instead of `exit 1`, which used to abort the first start and rely on `restart: always`. Without `DBRESTORE_FILE_NAME`, it restores the newest date that has **both** partial files, each at least 1 KB (from PR #2965). If there is none, or the S3 listing fails, it prints a warning and starts empty. #2964 adds `|| true` to #2965's listing, so a failed `aws s3 ls` reaches that warning instead of silently aborting the entrypoint. psql errors are collected and printed as a summary with a count, based on PR #2961. The restore still doesn't fail on SQL errors, because "already exists" and tiger errors are expected. |
 | `docker-compose.yml`, `docker-compose-tests.yml` | Mounted at `/var/lib/postgresql`. The volumes are renamed to `db_data_pg18` / `db_tests_data_pg18`, so nobody mounts an old PG 15 volume. |
 | `docs/DOCKER.md` | Volume name updated to `anyway_db_data_pg18`. |
 
-**Local dev after merging:** rebuild the DB image first (`docker compose build db`). Otherwise Compose may reuse an old local PG 15 `db:latest` image. Your DB starts fresh in the new `anyway_db_data_pg18` volume. It restores the newest
+**Local dev after merging:** rebuild the DB image first (`docker compose build db`). Otherwise Compose may reuse an old local PG 15 `db:latest` image. Your DB starts fresh in the new `anyway_db_data_pg18` volume. It restores the newest complete
 partial dump if your `.env` has the `DBRESTORE_AWS_*` keys, and starts empty otherwise. Remove the old volume with
 `docker volume rm anyway_db_data` when you no longer need it.
 
@@ -148,6 +160,13 @@ partial dump if your `.env` has the `DBRESTORE_AWS_*` keys, and starts empty oth
 - `DBRESTORE_SKIP=yes` skips the restore even with creds set.
 - A PG 15.1 / PostGIS 3.3 DB (with tiger) was dumped with pg_dump 18 the way `dumpdb.sh` does it, then restored by `restore_db.sh`. Data and views came over. The summary listed 6 tiger errors and 1 pre-existing `users_id_seq already exists`.
 - The step 5/6 `pg_restore -L` path (tiger filtered out) restored with **zero** errors.
+- Newest-complete-dump selection, with a fake S3:
+  - The newest partial has no schema file → it uses the previous complete date.
+  - The newest dump is complete → it uses that one.
+  - The newest schema file is an empty gzip → it uses the previous complete date.
+  - Empty bucket → warning, empty DB.
+  - Failed listing → AWS's error plus the warning.
+  - No case caused a restart. A realistic 6-table schema dump is about 1.5 KB gzipped, against 20 bytes for an empty one, so the 1 KB minimum fits.
 
 **After merge to `new-cbs-format`**, `deploy.yml` publishes:
 
@@ -173,7 +192,9 @@ PIN_DB_BACKUP_IMAGE=ghcr.io/data-for-change/anyway/db_backup:sha-<short>
 Merge it. The workflow redeploys and rewrites `/etc/cron.d/anyway-db-backup-cronjob`.
 
 **Run one backup by hand right away.** Don't wait for the schedule: backups may be monthly (dfc-iac PR #24),
-so the next scheduled run could be weeks away. On the server:
+so the next scheduled run could be weeks away. See the current schedule with `cat /etc/cron.d/anyway-db-backup-cronjob`.
+The backup is a full `pg_dumpall` plus two `pg_dump`s against the live DB, so, as in step 5, **don't run it while the
+weekly `cbs` Airflow DAG runs**, or pause that DAG first. On the server:
 
 ```bash
 cd ~/apps/anyway && docker compose run --rm db-backup-cronjob
@@ -186,6 +207,10 @@ It must end with `Great Success`. **Then check:**
   docker run -d --name pg18test -e POSTGRES_PASSWORD=x -e DBRESTORE_SKIP=yes ghcr.io/data-for-change/anyway/db:sha-<short>
   ```
   Then `aws s3 cp` the dump in, `gunzip` it, and run `psql -f` with the output going to a log. Grep the log for errors.
+  Remove the container when you're done:
+  ```bash
+  docker rm -f pg18test
+  ```
 
 Leave the PG 15 server running like this for a few days.
 
@@ -241,6 +266,9 @@ more WAL on heavy ETL writes. Pick one before the first start of `db18`. Changin
 
 This measures how long the restore takes and finds errors while 15 is still serving traffic.
 Run it all inside `db18`, which has the 18 client tools.
+
+**Don't change dfc2's instance type (dfc-iac #26) between this rehearsal and the step 6 window.** The timings
+you measure here are only valid on the same instance type.
 
 **Timing:** `pg_dump` holds share locks on every table until it finishes. The weekly `cbs` Airflow DAG runs
 `TRUNCATE` on the `*_hebrew` tables (anyway-etl `cbs/import_to_datastore.py`). If the DAG runs during the dump,
@@ -327,6 +355,14 @@ Optional app smoke test against 18: temporarily run an app container with
 Announce the window. **Freeze merges to anyway `master`** (and `new-cbs-format` for dfc2), and don't push to
 dfc-iac `apps/anyway/**`. Any of those redeploys everything mid-window.
 
+**Pause the uptime monitor** if dfc-iac #25 is merged. Otherwise it opens a "site down" issue while the site is down:
+
+```bash
+gh workflow disable monitor-uptime.yml --repo data-for-change/dfc-iac
+```
+
+Or disable it under Actions → Monitor uptime → "…" → Disable workflow. Re-enable it at the end of step 7.
+
 On the server:
 
 ```bash
@@ -351,8 +387,9 @@ cd ~/apps/anyway
    ```bash
    docker compose run --rm -e DBDUMP_S3_FILE_PREFIX=pre-pg18-final_ db-backup-cronjob
    ```
-   Check that `<date>_pre-pg18-final_anyway.pgdump.gz` is in the full-dumps bucket. Also check that no S3
-   lifecycle rule will expire it in the next few weeks.
+   Check that `<date>_pre-pg18-final_anyway.pgdump.gz` is in the full-dumps bucket. With dfc-iac #24 the bucket
+   expires dumps after **365 days**. That's enough for rollback, but copy the file somewhere without that rule if
+   it must be kept longer. #24's thinning script keeps it, because it's its own `pre-pg18-final_` series.
 
 4. **Take a manual EBS snapshot** of the `main-docker` data volume (500 GB, `/dev/sdf`) in the AWS console.
    The automatic snapshot is monthly with only 1 kept, so don't rely on it.
@@ -464,13 +501,17 @@ Undo the manual cron move from step 6.1. The deploy has already recreated the cr
 ls /etc/cron.d/anyway-db-backup-cronjob && sudo rm ~/anyway-db-backup-cronjob.disabled
 ```
 
-Unfreeze anyway merges.
+Unfreeze anyway merges. Re-enable the uptime monitor if you paused it:
+
+```bash
+gh workflow enable monitor-uptime.yml --repo data-for-change/dfc-iac
+```
 
 ---
 
 ## 8. After the cutover
 
-- **Right after the cutover:** run one backup by hand, so the first PG 18 backup doesn't wait for the schedule, which may be monthly:
+- **Right after the cutover:** run one backup by hand, so the first PG 18 backup doesn't wait for the schedule, which may be monthly. Not while the `cbs` DAG runs; see step 3:
   ```bash
   cd ~/apps/anyway && docker compose run --rm db-backup-cronjob
   ```
@@ -483,7 +524,8 @@ Unfreeze anyway merges.
   ```bash
   sudo rm -rf /data/anyway/db/dbdata /data/anyway/db18-dump
   ```
-  Keep the `pre-pg18-final_` dump longer.
+  Keep the `pre-pg18-final_` dump longer. It expires after 365 days under dfc-iac #24's lifecycle rule, so copy it
+  somewhere else if you need it beyond that.
 
 ## 9. Rollback
 

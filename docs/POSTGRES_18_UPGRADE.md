@@ -21,7 +21,7 @@ they keep #2961's restore error summary. `master` deploys to production (`apps`)
 |---|---|---|---|
 | 1 | dfc-iac #27 | Deploy workflows only from `main` | Today any branch push deploys to the servers. That's how #24's monthly backup schedule went live by accident on 2026-11-28. Open review point: the manual "Run workflow" button can still deploy any branch, so restrict it to `main` too. |
 | 2 | anyway #2965 | Local restore uses the newest **complete** partial dump instead of today's | Independent and small. Needed before #24, because with monthly dumps "today's dump" almost never exists. |
-| 3 | anyway #2964 | PG 18 images, the migration fix, this runbook | Stacked on #2965. Until #2965 merges, #2964's diff also shows #2965's commit. If #2965 is **squash**-merged, rebase #2964 first: `git rebase --onto origin/new-cbs-format 436c0e17`. Merging #2964 changes no server. |
+| 3 | anyway #2964 | PG 18 images, the migration fix, this runbook | Stacked on #2965. Until #2965 merges, #2964's diff also shows #2965's commit. If #2965 is **squash- or rebase-merged** (both create a new commit), rebase #2964 first: check out its branch, run `git rebase --onto origin/new-cbs-format 436c0e17`, then `git push --force-with-lease`. With a normal merge commit, nothing is needed. Merging #2964 changes no server. |
 | 4 | dfc-iac #24 | Monthly dumps, 1-year S3 expiry, one-time thinning of daily dumps | After #2965. Then `terraform apply`, a thinning dry run, and the real delete. |
 | 5 | dfc-iac #25 | Uptime and backup monitors | Right after #24: with a 1-year expiry, backups that stop silently would eventually leave the buckets empty. |
 | 6 | dfc-iac PRs from this runbook (steps 3, 4, 7) | The actual PG 18 migration | dfc2 first, then production. Doesn't depend on 4–5, so those can also come later. |
@@ -202,11 +202,19 @@ cd ~/apps/anyway && docker compose run --rm db-backup-cronjob
 
 It must end with `Great Success`. **Then check:**
 - The dump files in `dfc2-anyway-full-db-dumps` / `dfc2-anyway-partial-db-dumps` (prod: `dfc-anyway-*`) are present and about the same size as before.
-- Test-restore the partial dump into a throwaway container:
+- Test-restore the new partial dump into a throwaway PG 18 container, using the image's own `restore_db.sh`.
+  `secrets/db.env` supplies the S3 reader credentials. Its values are written as `KEY="value"`, and `docker run --env-file`
+  would keep the quotes, so the `sed` strips them. Set the bucket and the file name from the backup you just ran:
   ```bash
-  docker run -d --name pg18test -e POSTGRES_PASSWORD=x -e DBRESTORE_SKIP=yes ghcr.io/data-for-change/anyway/db:sha-<short>
+  cd ~/apps/anyway
+  docker run -d --name pg18test --env-file <(sed -E 's/^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$/\1=\2/' ./secrets/db.env) \
+    -e DBRESTORE_AWS_BUCKET=dfc2-anyway-partial-db-dumps \
+    -e DBRESTORE_FILE_NAME=<YYYY-MM-DD>_anyway_partial.pgdump \
+    ghcr.io/data-for-change/anyway/db:sha-<short>
+  docker logs -f pg18test
   ```
-  Then `aws s3 cp` the dump in, `gunzip` it, and run `psql -f` with the output going to a log. Grep the log for errors.
+  For prod, the bucket is `dfc-anyway-partial-db-dumps`. Wait for the second `database system is ready to accept connections`.
+  Check the `----- psql messages during restore -----` summary: only `already exists`, tiger and `OWNER TO` errors are expected.
   Remove the container when you're done:
   ```bash
   docker rm -f pg18test
@@ -442,7 +450,7 @@ Remove the `PIN_DB18_IMAGE` line.
 ```yaml
   db:
     hostname: anyway-db
-    image: ${PIN_DB_IMAGE:-ghcr.io/data-for-change/anyway/db:latest}
+    image: ${PIN_DB_IMAGE:?set PIN_DB_IMAGE in .env}   # no fallback: a missing pin must fail, not pull an old :latest
     restart: unless-stopped
     # command: ["postgres", "-c", "<setting>=<value>"]   # tuning from step 1, if any
     environment:

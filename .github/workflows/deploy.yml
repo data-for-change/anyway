@@ -13,11 +13,12 @@ env:
   DOCKER_REPOSITORY_DB: "${{ github.repository }}/db"
   DOCKER_REPOSITORY_DB_BACKUP: "${{ github.repository }}/db_backup"
   DOCKER_REPOSITORY_NGINX: "${{ github.repository }}/nginx"
-  # images are pushed to ghcr.io (the old docker.pkg.github.com registry rejected pushes with 401 since 2026-11)
+  # images are pushed to ghcr.io: since the runner image update in 2026-11 (containerd image store),
+  # pushes to the old docker.pkg.github.com registry fail with 401
   SERVER: "ghcr.io"
 jobs:
   Build-anyway:
-    if: github.repository == "${{ github.repository_owner }}/anyway"
+    if: github.repository == 'data-for-change/anyway'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -48,7 +49,7 @@ jobs:
         cache-from: type=gha,scope=Build-anyway
         cache-to: type=gha,mode=max,scope=Build-anyway
   Build-db:
-    if: github.repository == "${{ github.repository_owner }}/anyway"
+    if: github.repository == 'data-for-change/anyway'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -79,7 +80,7 @@ jobs:
         cache-from: type=gha,scope=Build-db
         cache-to: type=gha,mode=max,scope=Build-db
   Build-db-backup:
-    if: github.repository == "${{ github.repository_owner }}/anyway"
+    if: github.repository == 'data-for-change/anyway'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -111,7 +112,7 @@ jobs:
         cache-from: type=gha,scope=Build-db-backup
         cache-to: type=gha,mode=max,scope=Build-db-backup
   Build-nginx:
-    if: github.repository == "${{ github.repository_owner }}/anyway"
+    if: github.repository == 'data-for-change/anyway'
     needs: Build-anyway
     runs-on: ubuntu-latest
     steps:
@@ -122,6 +123,7 @@ jobs:
       run: |
         bin/nginx_docker_build_push.sh
   deploy:
+    if: github.repository == 'data-for-change/anyway'
     needs:
     - Build-anyway
     - Build-db
@@ -129,7 +131,7 @@ jobs:
     - Build-nginx
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
     - env:
         DOCKER_REPOSITORY_ANYWAY: ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_ANYWAY }}
         DOCKER_REPOSITORY_DB: ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_DB }}
@@ -139,7 +141,7 @@ jobs:
         ANYWAY_ETL_DEPLOY_KEY: ${{ secrets.ANYWAY_ETL_DEPLOY_KEY }}
       run: |
         if [ "${GITHUB_REF}" == "refs/heads/master" ] || [ "${GITHUB_REF}" == "refs/heads/new-cbs-format" ]; then
-          SHA_TAG=sha-`git rev-parse --short $GITHUB_SHA` &&\
+          SHA_TAG="sha-${GITHUB_SHA::7}" &&\
           echo SHA_TAG=$SHA_TAG &&\
           ANYWAY_IMAGE="${DOCKER_REPOSITORY_ANYWAY}:${SHA_TAG}" &&\
           echo ANYWAY_IMAGE=$ANYWAY_IMAGE &&\

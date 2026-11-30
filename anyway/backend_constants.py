@@ -50,6 +50,7 @@ class BackEndConstants(object):
     ANYWAY_CORS_SITE_LIST_PROD = [
         "https://anyway-infographics-staging.web.app",
         "https://anyway-infographics.web.app",
+        "https://anyway.co.il",
         "https://www.anyway.co.il",
         "https://anyway-infographics-demo.web.app",
         "https://media.anyway.co.il",

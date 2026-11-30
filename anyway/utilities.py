@@ -344,6 +344,7 @@ def is_a_safe_redirect_url(url: str) -> bool:
             return True
 
     if url_obj.scheme == "https" and netloc in [
+        "anyway.co.il",
         "www.anyway.co.il",
         "anyway-infographics-staging.web.app",
         "anyway-infographics.web.app",

@@ -4,68 +4,118 @@ on:
     branches:
       - master
       - new-cbs-format
+# GITHUB_TOKEN only needs to read the repo and push images to ghcr.io (the deploy job uses deploy keys)
+permissions:
+  contents: read
+  packages: write
 env:
   DOCKER_REPOSITORY_ANYWAY: "${{ github.repository }}/anyway"
   DOCKER_REPOSITORY_DB: "${{ github.repository }}/db"
   DOCKER_REPOSITORY_DB_BACKUP: "${{ github.repository }}/db_backup"
   DOCKER_REPOSITORY_NGINX: "${{ github.repository }}/nginx"
-  SERVER: "docker.pkg.github.com"
+  # images are pushed to ghcr.io (the old docker.pkg.github.com registry rejected pushes with 401 since 2026-11)
+  SERVER: "ghcr.io"
 jobs:
   Build-anyway:
     if: github.repository == "${{ github.repository_owner }}/anyway"
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
-    - name: Build and push anyway Docker image
-      uses: docker/build-push-action@v1.1.1
+    - uses: actions/checkout@v4
+    - uses: docker/setup-buildx-action@v3
+    - uses: docker/login-action@v3
       with:
-        name: ${{ env.DOCKER_REPOSITORY_ANYWAY }}
+        registry: ghcr.io
         username: ${{ github.repository_owner }}
         password: ${{ secrets.GITHUB_TOKEN }}
-        registry: docker.pkg.github.com
-        repository: ${{ env.DOCKER_REPOSITORY_ANYWAY }}
-        tag_with_ref: true
-        tag_with_sha: true
-        cache_froms: ${{ env.DOCKER_REPOSITORY_ANYWAY }}:dev
+    # same tags as the old docker/build-push-action@v1 tag_with_ref + tag_with_sha:
+    # sha-<first 7 chars>, and the branch name (master -> latest)
+    - name: Image tags
+      id: tags
+      run: |
+        REF_TAG="${GITHUB_REF_NAME//\//-}"
+        [ "$REF_TAG" == "master" ] && REF_TAG=latest
+        echo "ref=$REF_TAG" >> "$GITHUB_OUTPUT"
+        echo "sha=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+    - name: Build and push anyway Docker image
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        push: true
+        provenance: false
+        tags: |
+          ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_ANYWAY }}:${{ steps.tags.outputs.sha }}
+          ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_ANYWAY }}:${{ steps.tags.outputs.ref }}
+        cache-from: type=gha,scope=Build-anyway
+        cache-to: type=gha,mode=max,scope=Build-anyway
   Build-db:
     if: github.repository == "${{ github.repository_owner }}/anyway"
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
-    - name: Build and push database Docker image
-      uses: docker/build-push-action@v1.1.1
+    - uses: actions/checkout@v4
+    - uses: docker/setup-buildx-action@v3
+    - uses: docker/login-action@v3
       with:
-        registry: docker.pkg.github.com
+        registry: ghcr.io
         username: ${{ github.repository_owner }}
         password: ${{ secrets.GITHUB_TOKEN }}
-        repository: ${{ env.DOCKER_REPOSITORY_DB }}
-        path: 'db_docker'
-        tag_with_ref: true
-        tag_with_sha: true
-        cache_froms: ${{ env.DOCKER_REPOSITORY_DB }}:dev
+    # same tags as the old docker/build-push-action@v1 tag_with_ref + tag_with_sha:
+    # sha-<first 7 chars>, and the branch name (master -> latest)
+    - name: Image tags
+      id: tags
+      run: |
+        REF_TAG="${GITHUB_REF_NAME//\//-}"
+        [ "$REF_TAG" == "master" ] && REF_TAG=latest
+        echo "ref=$REF_TAG" >> "$GITHUB_OUTPUT"
+        echo "sha=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+    - name: Build and push database Docker image
+      uses: docker/build-push-action@v6
+      with:
+        context: db_docker
+        push: true
+        provenance: false
+        tags: |
+          ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_DB }}:${{ steps.tags.outputs.sha }}
+          ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_DB }}:${{ steps.tags.outputs.ref }}
+        cache-from: type=gha,scope=Build-db
+        cache-to: type=gha,mode=max,scope=Build-db
   Build-db-backup:
     if: github.repository == "${{ github.repository_owner }}/anyway"
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
-    - name: Build and push database backup Docker image
-      uses: docker/build-push-action@v1.1.1
+    - uses: actions/checkout@v4
+    - uses: docker/setup-buildx-action@v3
+    - uses: docker/login-action@v3
       with:
-        registry: docker.pkg.github.com
-        repository: ${{ env.DOCKER_REPOSITORY_DB_BACKUP }}
-        dockerfile: 'db_docker/backup.Dockerfile'
+        registry: ghcr.io
         username: ${{ github.repository_owner }}
         password: ${{ secrets.GITHUB_TOKEN }}
-        path: 'db_docker'
-        tag_with_ref: true
-        tag_with_sha: true
-        cache_froms: ${{ env.DOCKER_REPOSITORY_DB_BACKUP }}:dev
+    # same tags as the old docker/build-push-action@v1 tag_with_ref + tag_with_sha:
+    # sha-<first 7 chars>, and the branch name (master -> latest)
+    - name: Image tags
+      id: tags
+      run: |
+        REF_TAG="${GITHUB_REF_NAME//\//-}"
+        [ "$REF_TAG" == "master" ] && REF_TAG=latest
+        echo "ref=$REF_TAG" >> "$GITHUB_OUTPUT"
+        echo "sha=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+    - name: Build and push database backup Docker image
+      uses: docker/build-push-action@v6
+      with:
+        context: db_docker
+        file: db_docker/backup.Dockerfile
+        push: true
+        provenance: false
+        tags: |
+          ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_DB_BACKUP }}:${{ steps.tags.outputs.sha }}
+          ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_DB_BACKUP }}:${{ steps.tags.outputs.ref }}
+        cache-from: type=gha,scope=Build-db-backup
+        cache-to: type=gha,mode=max,scope=Build-db-backup
   Build-nginx:
     if: github.repository == "${{ github.repository_owner }}/anyway"
     needs: Build-anyway
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
     - env:
         DOCKER_USERNAME: ${{ github.repository_owner }}
         DOCKER_PASSWORD: ${{ secrets.GITHUB_TOKEN }}

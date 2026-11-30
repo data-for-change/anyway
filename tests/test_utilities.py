@@ -83,6 +83,9 @@ def test_url_redirect_checker():
         "https://www.dev.anyway.co.il",
         "dev.anyway.co.il",
         "www.dev.anyway.co.il",
+        "http://anyway.co.il",
+        "https://anyway.co.il.com",
+        "https://evil-anyway.co.il",
     ]
 
     good_urls = [
@@ -97,7 +100,9 @@ def test_url_redirect_checker():
         "https://anyway-infographics-staging.web.app/test",
         "https://anyway-infographics.web.app",
         "https://anyway-infographics-demo.web.app",
-        "https://media.anyway.co.il"
+        "https://media.anyway.co.il",
+        "https://anyway.co.il",
+        "https://anyway.co.il/test",
     ]
 
     for url in bad_urls:

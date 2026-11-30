@@ -13,8 +13,8 @@ env:
   DOCKER_REPOSITORY_DB: "${{ github.repository }}/db"
   DOCKER_REPOSITORY_DB_BACKUP: "${{ github.repository }}/db_backup"
   DOCKER_REPOSITORY_NGINX: "${{ github.repository }}/nginx"
-  # images are pushed to ghcr.io: since the runner image update in 2026-11 (containerd image store),
-  # pushes to the old docker.pkg.github.com registry fail with 401
+  # images are pushed to ghcr.io: since ubuntu-latest moved from ubuntu-24.04 to ubuntu-26.04 (2026-11),
+  # pushes to the old docker.pkg.github.com registry fail with 401 (likely the containerd image store)
   SERVER: "ghcr.io"
 jobs:
   Build-anyway:
@@ -47,7 +47,7 @@ jobs:
           ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_ANYWAY }}:${{ steps.tags.outputs.sha }}
           ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_ANYWAY }}:${{ steps.tags.outputs.ref }}
         cache-from: type=gha,scope=Build-anyway
-        cache-to: type=gha,mode=max,scope=Build-anyway
+        cache-to: type=gha,mode=max,scope=Build-anyway,ignore-error=true
   Build-db:
     if: github.repository == 'data-for-change/anyway'
     runs-on: ubuntu-latest
@@ -78,7 +78,7 @@ jobs:
           ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_DB }}:${{ steps.tags.outputs.sha }}
           ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_DB }}:${{ steps.tags.outputs.ref }}
         cache-from: type=gha,scope=Build-db
-        cache-to: type=gha,mode=max,scope=Build-db
+        cache-to: type=gha,mode=max,scope=Build-db,ignore-error=true
   Build-db-backup:
     if: github.repository == 'data-for-change/anyway'
     runs-on: ubuntu-latest
@@ -110,7 +110,7 @@ jobs:
           ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_DB_BACKUP }}:${{ steps.tags.outputs.sha }}
           ${{ env.SERVER }}/${{ env.DOCKER_REPOSITORY_DB_BACKUP }}:${{ steps.tags.outputs.ref }}
         cache-from: type=gha,scope=Build-db-backup
-        cache-to: type=gha,mode=max,scope=Build-db-backup
+        cache-to: type=gha,mode=max,scope=Build-db-backup,ignore-error=true
   Build-nginx:
     if: github.repository == 'data-for-change/anyway'
     needs: Build-anyway

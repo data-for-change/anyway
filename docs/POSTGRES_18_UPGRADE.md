@@ -22,7 +22,7 @@ long-term (the original names or the `*.dfc2` ones) is a DNS question for dfc-ia
 
 **Branches:** the team works on `new-cbs-format`, which deploys to dfc2 (`apps-dfc2`).
 The anyway-side code changes (step 2) are in PR #2964 (branch `claude/gallant-archimedes-nwlpao`). It targets
-`new-cbs-format` and is **stacked on PR #2965** (newest complete dump for local restores). They replace the DB
+`new-cbs-format` and builds on PR #2965 (newest complete dump for local restores), which is merged. It replaces the DB
 part of PR #2961 (the Postgres 15 + bookworm workaround) and the bullseye-archive workaround from PR #2962, and
 they keep #2961's restore error summary. `master` deploys to the old dfc server (`apps`) and is behind `new-cbs-format`.
 
@@ -48,7 +48,7 @@ they keep #2961's restore error summary. `master` deploys to the old dfc server 
 
 | Fact | Why it matters |
 |---|---|
-| Both servers run `PIN_DB_IMAGE=ghcr.io/hasadna/anyway/db:sha-6dfd43b` and `PIN_DB_BACKUP_IMAGE=ghcr.io/hasadna/anyway/db_backup:sha-6dfd43b` (`apps-dfc2/anyway/.env` and `apps/anyway/.env`). Commit `6dfd43b` ("enable deploy pipeline to build/push only the db images", 4 Dec 2022) is a commit on the PR #2300 branch. That PR was squash-merged into `dev` as `3ed91df8`, which is why `6dfd43b` itself isn't in `dev` history. Its `db_docker/Dockerfile` is `postgis/postgis:15-3.3` with **the same digest as `dev` today**, and the backup image is `postgres:15.1`. `dev` and `master` are also on 15-3.3, unchanged since #2300 (Dec 2022). | Production is almost certainly on **PG 15.1 / PostGIS 3.3**. Still confirm it on the server in step 1. |
+| Both servers run `PIN_DB_IMAGE=ghcr.io/hasadna/anyway/db:sha-6dfd43b` and `PIN_DB_BACKUP_IMAGE=ghcr.io/hasadna/anyway/db_backup:sha-6dfd43b` (`apps-dfc2/anyway/.env` and `apps/anyway/.env`). dfc-iac #42 (open) changes the backup image to `ghcr.io/data-for-change/anyway/db_backup:sha-a2e64b9`, still PG 15; `PIN_DB_IMAGE` stays as it is until the step 7 cutover. Commit `6dfd43b` ("enable deploy pipeline to build/push only the db images", 4 Dec 2022) is a commit on the PR #2300 branch. That PR was squash-merged into `dev` as `3ed91df8`, which is why `6dfd43b` itself isn't in `dev` history. Its `db_docker/Dockerfile` is `postgis/postgis:15-3.3` with **the same digest as `dev` today**, and the backup image is `postgres:15.1`. `dev` and `master` are also on 15-3.3, unchanged since #2300 (Dec 2022). | Production is almost certainly on **PG 15.1 / PostGIS 3.3**. Still confirm it on the server in step 1. |
 | `bin/update_anyway_env.py` (called by anyway's `deploy.yml`) never touches `PIN_DB_*`. | Merging the anyway PR does **not** change the production DB. Only a manual edit in dfc-iac does. |
 | Any push to `apps/anyway/**` in dfc-iac runs `.github/workflows/anyway.yml` → `bin/apps.py deploy_app anyway` → `docker compose up -d` on **all** services. The same goes for `apps-dfc2/**` and `anyway-dfc2.yml`. Every anyway merge to `new-cbs-format` also pushes `apps-dfc2/anyway/.env`, and every merge to `master` pushes `apps/anyway/.env`. Each of those triggers a deploy. Since dfc-iac #27, only pushes to dfc-iac `main` deploy. | **A dfc-iac commit is a production deploy.** Freeze anyway merges during the window. |
 | The PG 18 image keeps its data in `/var/lib/postgresql/18/docker` (`VOLUME /var/lib/postgresql`). It **refuses to start** if something is mounted at `/var/lib/postgresql/data`. | The current mount `/data/anyway/db/dbdata:/var/lib/postgresql/data` must change. |
@@ -160,9 +160,9 @@ than 15, stop and re-check this plan. The method still works, but the notes abou
 
 ---
 
-## 2. PR to `data-for-change/anyway` (done, draft PR into `new-cbs-format`)
+## 2. PR to `data-for-change/anyway` (#2964, open, into `new-cbs-format`)
 
-Branch `claude/gallant-archimedes-nwlpao`. It targets `new-cbs-format` and is stacked on PR #2965. What it changes:
+Branch `claude/gallant-archimedes-nwlpao`. It targets `new-cbs-format`, on top of the merged PR #2965. What it changes:
 
 | File | Change |
 |---|---|

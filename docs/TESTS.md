@@ -21,13 +21,27 @@ The test DB starts empty in its own volume (`db_tests_data_pg18`). If you used t
 PostgreSQL 18 upgrade, the old `db_tests_data` volume is no longer used. Remove it with
 `docker volume rm anyway_db_tests_data`.
 
-Wait for the DB to be available:
+Wait for the DB to be available. The check goes over TCP (`-h 127.0.0.1`) on purpose: over the default unix socket
+it would also succeed against the temporary server that the image runs while it initializes a new data directory.
 
 ```
-until docker exec db-tests psql -U anyway -d anyway -c "select 1" >/dev/null 2>&1; do sleep 5; done
+until docker exec db-tests psql -h 127.0.0.1 -U anyway -d anyway -c "select 1" >/dev/null 2>&1; do sleep 5; done
 ```
 
-Initialize the DB for tests. These are the same steps CI runs:
+Then wait for the app container to finish starting. Its entrypoint (`docker-entrypoint.sh`) waits for the DB and
+runs `alembic upgrade head` by itself, and only then starts Flask. So once port 5000 answers inside the container,
+the migrations are done:
+
+```
+until docker exec anyway-tests python -c "import socket; socket.create_connection(('127.0.0.1', 5000), 2)" >/dev/null 2>&1; do sleep 5; done
+```
+
+If this doesn't finish within a few minutes, check `docker logs anyway-tests`: when the migrations fail, the
+container restarts in a loop.
+
+Initialize the DB for tests. These are the same steps CI runs. The first line does nothing at this point, because
+the entrypoint already ran the migrations. Don't run it before the wait above: two `alembic upgrade head` at the
+same time make one of them fail.
 
 ```
 docker exec anyway-tests alembic upgrade head

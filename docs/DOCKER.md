@@ -44,7 +44,7 @@ First, to login to github go to [this link](https://github.com/settings/tokens) 
 
 Second, copy the token that you just generate and run docker login command like this when `USERNAME` is your github username, and paste the token when prompt will ask the password.
 ```bash
-$ docker login docker.pkg.github.com -u USERNAME 
+$ docker login ghcr.io -u USERNAME 
 ```
 
 **6.** Enter to anyway-newsflash-infographics directory and run: `bash run.bash` this will download the anyway-newsflash-infographics repository.
@@ -102,7 +102,7 @@ First, to login to github go to [this link](https://github.com/settings/tokens) 
 
 Second, copy the token that you just generate and run docker login command like this when `USERNAME` is your github username, and paste the token when prompt will ask the password.
 ```bash
-$ sudo docker login docker.pkg.github.com -u USERNAME 
+$ sudo docker login ghcr.io -u USERNAME 
 ```
 **6.** Enter to anyway-newsflash-infographics directory and run: `bash run.bash` this will download the anyway-newsflash-infographics repository.
 

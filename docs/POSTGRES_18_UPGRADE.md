@@ -40,7 +40,7 @@ they keep #2961's restore error summary. `master` deploys to the old dfc server 
 | 3 | 1 Dec backup | First monthly dump | Wait for it and check it before any DB step (see above). |
 | 4 | dfc-iac PRs from this runbook (steps 3, 4, 7) | The actual PG 18 migration, **on dfc2 only** | After the 1 Dec backup is checked. |
 | 5 | dfc-iac #28 | Shut down the old dfc server (move Vault, Redash, the state DB and DNS to dfc2) | After PG 18, so the migration only deals with the anyway DB. It adds Vault, Redash and state DB data to dfc2's `/data`. |
-| 6 | dfc-iac #29 | dfc2 `/data` 500 GB → ~250 GB | After PG 18 **and** after #28. The migration needs room for the old and new data directories plus a dump at the same time, and #28 adds data first. Size it from the step 1 inventory plus #28's data. |
+| 6 | ✅ dfc-iac #39 (replaced #29) | dfc2's unused 500 GB data disk removed | **Done** 2026-11-30. On dfc2, `/data` was never on that disk: it's on the **100 GB root disk** (about 25–35 GB free). So the migration's disk space comes from the root disk: measure it in step 1 ("Disk"), and grow the root disk only if it's short. |
 | 7 | dfc-iac #26 | dfc2 instance type m6a.large → t3a.large | Last, and **never between the step 5 rehearsal and the step 6 window**: on t3a the rehearsal timings no longer hold, and a long `pg_restore`/`vacuumdb` at 100% CPU bills surplus CPU credits. |
 ---
 
@@ -61,7 +61,7 @@ they keep #2961's restore error summary. `master` deploys to the old dfc server 
 | If the automatic `restore_db.sh` restore fails (dump missing from S3, `gzip`/`psql` error), the entrypoint aborts. `restart: always` then finds an initialized data dir and starts **an empty or half-restored DB that looks healthy**. This is old behavior, not caused by the upgrade. | Never rely on the automatic restore for prod/dfc2: the runbook sets `DBRESTORE_SKIP=yes` and restores by hand. For dev: if the DB looks empty, check `docker logs db` for `failed`, then remove the volume and start again. |
 | `pg_dump` refuses to dump a server **newer** than itself. `pg_dump 18` can dump a 15 server. | Upgrade the backup image **before** the server. |
 | Dumps from `pg_dump` ≥ 17.6 / 18 contain `\restrict`, `\unrestrict` and `SET transaction_timeout`. Older `psql` and servers print errors on these and carry on. | After the upgrade, dev/CI must also use the 18 image or restores get noisy. Ship the dev change in the same PR. |
-| The server (`main_docker.tf`) has `/data` on a 500 GB gp3 EBS volume, an m6a.large (2 vCPU), a monthly AWS snapshot with only 1 kept, and port 9002 open to `0.0.0.0/0`. | Check disk space, take a manual snapshot before cutover, use `-j 2`, and re-check `pg_hba.conf`. |
+| dfc2 (`main_docker.tf`) has `/data`, Docker and the OS on one **100 GB gp3 root disk** (75% full on 2026-11-30; its separate data disk was never used and was removed in dfc-iac #39), an m6a.large (2 vCPU), a monthly AWS snapshot with only 1 kept, and port 9002 open to `0.0.0.0/0`. | Check free space on the root disk (grow it only if short), take a manual snapshot before cutover, use `-j 2`, and re-check `pg_hba.conf`. |
 
 **Method chosen:** logical dump/restore (`pg_dump -Fd` / `pg_restore -j`) into a new data
 directory, done blue/green. We don't use `pg_upgrade` for three reasons. The PG 18 image has no PostGIS 3.3
@@ -147,6 +147,14 @@ Disk. You need free space for roughly **2× the DB size** (dump + new data dir),
 df -h /data && sudo du -sh /data/anyway/db/dbdata
 ```
 
+On dfc2, `/data` is on the 100 GB root disk. Estimate from 2026-11-30: the data dir is about 22 GB, the compressed
+`-Fd` dump about 1–3 GB (the full `.gz` dump is 0.8 GB), and the new PG 18 data dir about the same size as the old one
+or smaller. So you need roughly **data dir size + dump + 10 GB margin, about 35 GB free**. After dfc-iac #37's log
+cleanup and image prune, dfc2 should have about 35–40 GB free, so it most likely fits.
+**Only if** `df -h /data` shows less than that, grow the root disk first (no downtime): the steps are in dfc-iac
+`docs/DFC2_DISKS.md` ("The root disk stays 100 GB"). EBS disks can't shrink, and AWS allows one size change per volume
+every ~6 hours.
+
 Write all the results down. Steps 4–7 depend on them. If `version()` turns out to be anything other
 than 15, stop and re-check this plan. The method still works, but the notes about the backup image change.
 
@@ -222,8 +230,8 @@ It must end with `Great Success`. **Then check:**
 - Test-restore the new partial dump into a throwaway PG 18 container, using the image's own `restore_db.sh`.
   `secrets/db.env` supplies the S3 reader credentials. Its values are written as `KEY="value"`, and `docker run --env-file`
   would keep the quotes, so the `sed` strips them. The restored DB and the downloaded dump go to two new directories
-  on the `/data` disk. Without the `-v` mounts they would land in an anonymous Docker volume and in the container's
-  `/tmp`, both on the small root disk. The restore runs as the `postgres` user, so the `/tmp` directory must be
+  under `/data`. Without the `-v` mounts they would land in an anonymous Docker volume and in the container's
+  `/tmp`, which are hard to find and clean up (on dfc2 all of these are on the same root disk). The restore runs as the `postgres` user, so the `/tmp` directory must be
   world-writable (`chmod 1777`). Set the bucket and the file name from the backup you just ran:
   ```bash
   cd ~/apps/anyway
@@ -425,8 +433,9 @@ cd ~/apps/anyway
    expires dumps after **365 days**. That's enough for rollback, but copy the file somewhere without that rule if
    it must be kept longer. #24's thinning script keeps it, because it's its own `pre-pg18-final_` series.
 
-4. **Take a manual EBS snapshot** of the `main-docker` data volume (500 GB, `/dev/sdf`) in the AWS console.
-   The automatic snapshot is monthly with only 1 kept, so don't rely on it.
+4. **Take a manual EBS snapshot** of dfc2's **root volume** (the instance's `/dev/sda1`, which holds `/data`; dfc2 has
+   no separate data volume since dfc-iac #39) in the AWS console. The automatic snapshot is monthly with only 1 kept,
+   so don't rely on it.
 
 5. **Real dump and restore** into `db18`: the same commands as step 5, starting with a drop of the rehearsal DB.
    ```bash

@@ -5,37 +5,52 @@ PostgreSQL 18 / PostGIS 3.7. It covers both repos:
 
 - **anyway** (`data-for-change/anyway`) builds the DB image (`db_docker/Dockerfile`) and the
   backup image (`db_docker/backup.Dockerfile`).
-- **dfc-iac** (`data-for-change/dfc-iac`) runs production (`apps/anyway`) and dfc2 (`apps-dfc2/anyway`).
+- **dfc-iac** (`data-for-change/dfc-iac`) runs the servers: **dfc2** (`apps-dfc2/anyway`) and the old **dfc** server (`apps/anyway`).
 
-Do the whole thing on **dfc2 first**, then repeat on production.
+**dfc2 is production.** Since dfc-iac `b144ce7` (6 Nov 2026), `anyway.co.il` and `www.anyway.co.il` resolve to dfc2.
+`www` answers `308` → `https://anyway.co.il/`, except API and login paths, which dfc-iac #33 serves directly.
+The public site and API read **dfc2's** DB. This was confirmed with `dig` and `curl` on 2026-11-30.
+The old dfc server still serves `airflow.`, `airflow-data.`, `reports.` and `ws.anyway.co.il`, with its own Airflow
+writing to its own DB. Nobody relies on that any more, and dfc-iac #28 shuts the server down.
+So **this migration is done only on dfc2**, and the old dfc server's DB is not migrated. Which hostnames to keep
+long-term (the original names or the `*.dfc2` ones) is a DNS question for dfc-iac #28. It doesn't affect these steps.
+
+**Before any DB step:** wait for the first monthly backup (1 Dec, 00:10 server time) and check it. With monthly backups
+(dfc-iac #24) it's the only fresh dump for a month. Check that `2026-12-01_anyway.pgdump.gz` is in
+`dfc2-anyway-full-db-dumps`, and that `2026-12-01_anyway_partial.pgdump.gz` plus `…_partial_schema.pgdump.gz` are in
+`dfc2-anyway-partial-db-dumps`, all with a sane size. dfc-iac's "Monitor DB backups" workflow checks this too.
 
 **Branches:** the team works on `new-cbs-format`, which deploys to dfc2 (`apps-dfc2`).
 The anyway-side code changes (step 2) are in PR #2964 (branch `claude/gallant-archimedes-nwlpao`). It targets
 `new-cbs-format` and is **stacked on PR #2965** (newest complete dump for local restores). They replace the DB
 part of PR #2961 (the Postgres 15 + bookworm workaround) and the bullseye-archive workaround from PR #2962, and
-they keep #2961's restore error summary. `master` deploys to production (`apps`) and is behind `new-cbs-format`.
+they keep #2961's restore error summary. `master` deploys to the old dfc server (`apps`) and is behind `new-cbs-format`.
 
 ### Merge order (all related PRs)
 
 | # | PR | What | Why at this point |
 |---|---|---|---|
-| 1 | dfc-iac #27 | Deploy workflows only from `main` | Today any branch push deploys to the servers. That's how #24's monthly backup schedule went live by accident on 2026-11-28. Open review point: the manual "Run workflow" button can still deploy any branch, so restrict it to `main` too. |
-| 2 | anyway #2965 | Local restore uses the newest **complete** partial dump instead of today's | Independent and small. Needed before #24, because with monthly dumps "today's dump" almost never exists. |
-| 3 | anyway #2964 | PG 18 images, the migration fix, this runbook | Stacked on #2965 (on `e4d92d0d`). Until #2965 merges, #2964's diff also shows #2965's commits. If #2965 is **squash- or rebase-merged** (both create new commits), rebase #2964 first: check out its branch, run `git fetch origin`, then `git rebase --onto origin/new-cbs-format e4d92d0d`, then `git push --force-with-lease`. With a normal merge commit, nothing is needed. Merging #2964 changes no server. |
-| 4 | dfc-iac #24 | Monthly dumps, 1-year S3 expiry, one-time thinning of daily dumps | After #2965. Then `terraform apply`, a thinning dry run, and the real delete. |
-| 5 | dfc-iac #25 | Uptime and backup monitors | Right after #24: with a 1-year expiry, backups that stop silently would eventually leave the buckets empty. |
-| 6 | dfc-iac PRs from this runbook (steps 3, 4, 7) | The actual PG 18 migration | dfc2 first, then production. Doesn't depend on 4–5, so those can also come later. |
+| ✅ | dfc-iac #27 | Deploy workflows only from `main` | **Merged** 2026-11-30. Open review point: the manual "Run workflow" button can still deploy any branch, so restrict it to `main` too. |
+| ✅ | dfc-iac #24 | Monthly dumps, 1-year S3 expiry, one-time thinning of daily dumps | **Merged** 2026-11-30. Follow-ups, if not done yet: a targeted `terraform apply` with **Terraform 1.17.2** (required since dfc-iac #34), a thinning dry run, then the real delete. Untargeted applies also revert manual AWS changes (see dfc-iac #28). |
+| ✅ | dfc-iac #30 (replaced #25) | Uptime and backup monitors | **Merged** 2026-11-30. |
+| ✅ | dfc-iac #33, #34 | `www` API/login paths without redirect; Terraform 1.17.2 | **Merged** 2026-11-30. No effect on these steps. |
+| 1 | anyway #2965 | Local restore uses the newest **complete** partial dump instead of today's | Small and independent. Its title has `--no-deploy`, but `deploy.yml` checks only the commit's first line. So it takes effect only with a **squash** merge, where the first line is the PR title. With a normal merge commit it still deploys, which is harmless: dfc2's app redeploys and the DB doesn't change. |
+| 2 | anyway #2964 | PG 18 images, the migration fix, this runbook | Stacked on #2965 (on `e4d92d0d`). Until #2965 merges, #2964's diff also shows #2965's commits. If #2965 is **squash- or rebase-merged** (both create new commits), rebase #2964 first: check out its branch, run `git fetch origin`, then `git rebase --onto origin/new-cbs-format e4d92d0d`, then `git push --force-with-lease`. With a normal merge commit, nothing is needed. Merging #2964 changes no DB. |
+| — | anyway #2966 | CORS and post-login redirects for `https://anyway.co.il` | Independent: different files, any order. |
+| 3 | 1 Dec backup | First monthly dump | Wait for it and check it before any DB step (see above). |
+| 4 | dfc-iac PRs from this runbook (steps 3, 4, 7) | The actual PG 18 migration, **on dfc2 only** | After the 1 Dec backup is checked. |
+| 5 | dfc-iac #28 | Shut down the old dfc server (move Vault, Redash, the state DB and DNS to dfc2) | After PG 18, so the migration only deals with the anyway DB. It adds Vault, Redash and state DB data to dfc2's `/data`. |
+| 6 | dfc-iac #29 | dfc2 `/data` 500 GB → ~250 GB | After PG 18 **and** after #28. The migration needs room for the old and new data directories plus a dump at the same time, and #28 adds data first. Size it from the step 1 inventory plus #28's data. |
 | 7 | dfc-iac #26 | dfc2 instance type m6a.large → t3a.large | Last, and **never between the step 5 rehearsal and the step 6 window**: on t3a the rehearsal timings no longer hold, and a long `pg_restore`/`vacuumdb` at 100% CPU bills surplus CPU credits. |
-
 ---
 
 ## 0. Background: read this before you start
 
 | Fact | Why it matters |
 |---|---|
-| Production runs `PIN_DB_IMAGE=ghcr.io/hasadna/anyway/db:sha-6dfd43b` and `PIN_DB_BACKUP_IMAGE=ghcr.io/hasadna/anyway/db_backup:sha-6dfd43b` (`apps/anyway/.env`). Commit `6dfd43b` ("enable deploy pipeline to build/push only the db images", 4 Dec 2022) is a commit on the PR #2300 branch. That PR was squash-merged into `dev` as `3ed91df8`, which is why `6dfd43b` itself isn't in `dev` history. Its `db_docker/Dockerfile` is `postgis/postgis:15-3.3` with **the same digest as `dev` today**, and the backup image is `postgres:15.1`. `dev` and `master` are also on 15-3.3, unchanged since #2300 (Dec 2022). | Production is almost certainly on **PG 15.1 / PostGIS 3.3**. Still confirm it on the server in step 1. |
+| Both servers run `PIN_DB_IMAGE=ghcr.io/hasadna/anyway/db:sha-6dfd43b` and `PIN_DB_BACKUP_IMAGE=ghcr.io/hasadna/anyway/db_backup:sha-6dfd43b` (`apps-dfc2/anyway/.env` and `apps/anyway/.env`). Commit `6dfd43b` ("enable deploy pipeline to build/push only the db images", 4 Dec 2022) is a commit on the PR #2300 branch. That PR was squash-merged into `dev` as `3ed91df8`, which is why `6dfd43b` itself isn't in `dev` history. Its `db_docker/Dockerfile` is `postgis/postgis:15-3.3` with **the same digest as `dev` today**, and the backup image is `postgres:15.1`. `dev` and `master` are also on 15-3.3, unchanged since #2300 (Dec 2022). | Production is almost certainly on **PG 15.1 / PostGIS 3.3**. Still confirm it on the server in step 1. |
 | `bin/update_anyway_env.py` (called by anyway's `deploy.yml`) never touches `PIN_DB_*`. | Merging the anyway PR does **not** change the production DB. Only a manual edit in dfc-iac does. |
-| Any push to `apps/anyway/**` in dfc-iac runs `.github/workflows/anyway.yml` → `bin/apps.py deploy_app anyway` → `docker compose up -d` on **all** services. The same goes for `apps-dfc2/**` and `anyway-dfc2.yml`. Every anyway merge to `master` also pushes `apps/anyway/.env`, which triggers a deploy. | **A dfc-iac commit is a production deploy.** Freeze anyway merges during the window. |
+| Any push to `apps/anyway/**` in dfc-iac runs `.github/workflows/anyway.yml` → `bin/apps.py deploy_app anyway` → `docker compose up -d` on **all** services. The same goes for `apps-dfc2/**` and `anyway-dfc2.yml`. Every anyway merge to `new-cbs-format` also pushes `apps-dfc2/anyway/.env`, and every merge to `master` pushes `apps/anyway/.env`. Each of those triggers a deploy. Since dfc-iac #27, only pushes to dfc-iac `main` deploy. | **A dfc-iac commit is a production deploy.** Freeze anyway merges during the window. |
 | The PG 18 image keeps its data in `/var/lib/postgresql/18/docker` (`VOLUME /var/lib/postgresql`). It **refuses to start** if something is mounted at `/var/lib/postgresql/data`. | The current mount `/data/anyway/db/dbdata:/var/lib/postgresql/data` must change. |
 | A PG 18 server can't read a PG 15 data directory. | You need a data migration, not just an image bump. |
 | On a fresh data directory, `db_docker/restore_db.sh` runs automatically. When `DBRESTORE_FILE_NAME` isn't set, it uses the **newest complete partial dump** in the `dfc-anyway-partial-db-dumps` bucket (`ENV` in the Dockerfile). Complete means both the partial and the `_partial_schema` file exist and are at least 200 bytes (PR #2965). If there is none, it warns and starts empty. The partial dump has the users/roles tables empty. | If a new empty directory is pointed at production without a skip switch, prod comes up on a partial dump and looks healthy. Step 2 adds `DBRESTORE_SKIP`. |
@@ -54,7 +69,7 @@ libraries. The Debian base changes (bullseye → trixie, new glibc), which means
 
 ---
 
-## 1. Inventory: read-only, on both prod and dfc2
+## 1. Inventory: read-only, on dfc2
 
 SSH to the server, then:
 
@@ -185,7 +200,7 @@ can use the same `sha-<short>` tags either way.
 
 `pg_dump 18` can dump a 15 server, so this is safe and takes backups off the cutover path.
 
-In `apps-dfc2/anyway/.env` first, and later in `apps/anyway/.env`:
+In `apps-dfc2/anyway/.env` (dfc2 only; the old dfc server isn't migrated):
 
 ```
 PIN_DB_BACKUP_IMAGE=ghcr.io/data-for-change/anyway/db_backup:sha-<short>
@@ -203,7 +218,7 @@ cd ~/apps/anyway && docker compose run --rm db-backup-cronjob
 ```
 
 It must end with `Great Success`. **Then check:**
-- The dump files in `dfc2-anyway-full-db-dumps` / `dfc2-anyway-partial-db-dumps` (prod: `dfc-anyway-*`) are present and about the same size as before.
+- The dump files in `dfc2-anyway-full-db-dumps` / `dfc2-anyway-partial-db-dumps` are present and about the same size as before.
 - Test-restore the new partial dump into a throwaway PG 18 container, using the image's own `restore_db.sh`.
   `secrets/db.env` supplies the S3 reader credentials. Its values are written as `KEY="value"`, and `docker run --env-file`
   would keep the quotes, so the `sed` strips them. The restored DB and the downloaded dump go to two new directories
@@ -223,7 +238,7 @@ It must end with `Great Success`. **Then check:**
     ghcr.io/data-for-change/anyway/db:sha-<short>
   docker logs -f pg18test
   ```
-  For prod, the bucket is `dfc-anyway-partial-db-dumps`. Wait for the second `database system is ready to accept connections`.
+  Wait for the second `database system is ready to accept connections`.
   Check the `----- psql messages during restore -----` summary: only `already exists`, tiger and `OWNER TO` errors are expected.
   Remove the container and its two directories when you're done. Type the paths exactly as written here:
   ```bash
@@ -298,7 +313,7 @@ for the duration.
 **Password for the old server:** `PGPASSWORD` below is only used for `-h anyway-db`, the old PG 15 server. Local
 connections inside `db18` don't need it. `POSTGRES_PASSWORD` only applied when the old cluster was first created,
 and the old cluster was later loaded from a dump that set its own `postgres` password. So use the password the
-backup job uses: `DBDUMP_PASSWORD` from Vault (`projects/anyway/<prod|dfc2>/k8s-secret-db-backup`).
+backup job uses: `DBDUMP_PASSWORD` from Vault (`projects/anyway/dfc2/k8s-secret-db-backup`).
 Check it before the rehearsal. Running `docker compose exec db psql -h anyway-db -U postgres -c 'select 1'` prompts for it and must print `1`.
 
 ```bash
@@ -371,10 +386,10 @@ Optional app smoke test against 18: temporarily run an app container with
 
 ## 6. Maintenance window: actual migration
 
-Announce the window. **Freeze merges to anyway `master`** (and `new-cbs-format` for dfc2), and don't push to
-dfc-iac `apps/anyway/**`. Any of those redeploys everything mid-window.
+Announce the window. **Freeze merges to anyway `new-cbs-format`**, which deploys dfc2 (and `master`, to be safe), and don't push to
+dfc-iac `apps-dfc2/anyway/**`. Any of those redeploys everything mid-window.
 
-**Pause the uptime monitor** if dfc-iac #25 is merged. Otherwise it opens a "site down" issue while the site is down:
+**Pause the uptime monitor** (dfc-iac #30, merged). Otherwise it opens a "site down" issue while the site is down:
 
 ```bash
 gh workflow disable monitor-uptime.yml --repo data-for-change/dfc-iac
@@ -509,7 +524,7 @@ docker compose logs anyway-main | tail -50
 There must be no alembic errors.
 
 Then check the services:
-- The site loads (dfc2: `www.dfc2.anyway.co.il`; prod: `www.anyway.co.il`), including the newsflash and infographics pages.
+- The site loads at `https://anyway.co.il/` (and `www.dfc2.anyway.co.il`), including the newsflash and infographics pages.
 - Airflow: trigger one light DAG and watch it finish.
 - Redash: run a query on the anyway data source as the `redash` read-only user.
 - `safety-data.*` and `reports.*` work.
@@ -559,11 +574,12 @@ This applies only while the old directory `/data/anyway/db/dbdata` still exists.
 3. **Data written to the 18 DB after cutover is lost**, unless you dump it from 18 and load it back by hand.
 4. If the old directory is damaged, use the `pre-pg18-final_` dump or the EBS snapshot from step 6.
 
-## 10. Production
+## 10. The old dfc server
 
-When dfc2 has run cleanly for a few days, repeat **steps 1 and 3–9** against `apps/anyway/`
-(buckets `dfc-anyway-*`, Vault paths `projects/anyway/prod/...`, host `www.anyway.co.il`).
-Use the timings from the dfc2 rehearsal to plan the production window.
+There's nothing to migrate there. dfc2 is production (see the top of this runbook), and nobody relies on the old
+server's Airflow, Reports or DB any more. Leave its PG 15 DB as it is until dfc-iac #28 shuts the server down.
+If you want a last copy first, run its backup once by hand on that server
+(`cd ~/apps/anyway && docker compose run --rm -e DBDUMP_S3_FILE_PREFIX=dfc-final_ db-backup-cronjob`).
 
 ## 11. Follow-ups (separate tickets, not blockers)
 

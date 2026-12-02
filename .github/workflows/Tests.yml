@@ -69,13 +69,7 @@ jobs:
         bash ./wait_for_postgres.sh
     - name: DB Initialization
       run: |
-        docker exec anyway alembic upgrade head
-        docker exec anyway ./main.py process cities
-        docker exec anyway ./main.py process streets
-        docker exec anyway ./main.py process registered-vehicles
-        docker exec anyway ./main.py process cbs --source local_dir_for_tests_only
-        docker exec anyway ./main.py process road-segments
-        docker exec anyway ./main.py process junctions
+        bin/init_test_db.sh anyway
     - name: Tests
       env:
         TWITTER_CONSUMER_KEY: ${{ secrets.TWITTER_CONSUMER_KEY }}

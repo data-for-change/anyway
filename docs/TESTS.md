@@ -39,19 +39,23 @@ until docker exec anyway-tests python -c "import socket; socket.create_connectio
 If this doesn't finish within a few minutes, check `docker logs anyway-tests`: when the migrations fail, the
 container restarts in a loop.
 
-Initialize the DB for tests. These are the same steps CI runs. The first line does nothing at this point, because
-the entrypoint already ran the migrations. Don't run it before the wait above: two `alembic upgrade head` at the
-same time make one of them fail.
+Initialize the DB for tests. `bin/init_test_db.sh` runs the same steps as CI, which calls the same script: the
+migrations, then the cities, streets, registered vehicles, CBS test accidents, road segments and junctions. Its
+first step, `alembic upgrade head`, does nothing at this point, because the entrypoint already ran the migrations.
+Don't run the script before the wait above: two `alembic upgrade head` at the same time make one of them fail.
 
 ```
-docker exec anyway-tests alembic upgrade head
-docker exec anyway-tests ./main.py process cities
-docker exec anyway-tests ./main.py process streets
-docker exec anyway-tests ./main.py process registered-vehicles
-docker exec anyway-tests ./main.py process cbs --source local_dir_for_tests_only
-docker exec anyway-tests ./main.py process road-segments
-docker exec anyway-tests ./main.py process junctions
+bin/init_test_db.sh anyway-tests
 ```
+
+The script needs an **empty** test DB: the CBS load fails if accidents already exist, e.g. when you run it a second
+time. To start again from a clean test DB, remove the test environment and its volume, then start again from the top:
+
+```
+docker compose -f docker-compose-tests.yml down -v
+```
+
+This removes only the test containers and the `db_tests_data_pg18` volume, not your dev DB.
 
 `process cities` downloads data from the public OpenStreetMap Overpass API. It sometimes answers
 `429 Too Many Requests`. If it fails, wait a few minutes and run it again.

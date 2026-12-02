@@ -41,7 +41,7 @@ services:
       - DBRESTORE_AWS_ACCESS_KEY_ID
       - DBRESTORE_AWS_SECRET_ACCESS_KEY
     volumes:
-      - db_data:/var/lib/postgresql/data
+      - db_data_pg18:/var/lib/postgresql
     ports:
       - "9876:5432"
     restart: always
@@ -100,7 +100,7 @@ services:
       - db
 
 volumes:
-  db_data:
+  db_data_pg18:
   anyway_etl_data:
   airflow-db:
   airflow-home:

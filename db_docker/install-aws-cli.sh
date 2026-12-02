@@ -1,12 +1,12 @@
 #!/bin/sh
 set -e
 
-# Both pinned database images use Debian Bullseye.
-sed -i 's|http://apt.postgresql.org/pub/repos/apt|https://apt-archive.postgresql.org/pub/repos/apt|g' /etc/apt/sources.list.d/pgdg.list
-sed -i 's|http://deb.debian.org/debian-security|https://archive.debian.org/debian-security|g' /etc/apt/sources.list
+# Both database images (db and db_backup) are based on Debian 13 "trixie" (PostgreSQL 18),
+# so the regular Debian and PGDG apt repositories work - no archive.debian.org workaround needed.
 
 apt-get update
-apt-get install -y curl unzip
+apt-get install -y --no-install-recommends ca-certificates curl unzip
+rm -rf /var/lib/apt/lists/*
 curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o awscliv2.zip
 unzip -q awscliv2.zip
 ./aws/install

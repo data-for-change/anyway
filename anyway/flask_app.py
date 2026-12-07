@@ -23,7 +23,7 @@ from werkzeug.exceptions import BadRequestKeyError
 import json
 
 from anyway import utilities, secrets
-from anyway.app_and_db import api, get_cors_config
+from anyway.app_and_db import api, get_cors_config, allow_credentials_for_own_sites
 from anyway.clusters_calculator import retrieve_clusters
 from anyway.config import ENTRIES_PER_PAGE
 from anyway.constants import CONST
@@ -200,6 +200,7 @@ assets.register(
 )
 
 CORS(app, resources=get_cors_config(), supports_credentials=True)
+app.after_request(allow_credentials_for_own_sites)
 
 jinja_environment = jinja2.Environment(
     autoescape=True,

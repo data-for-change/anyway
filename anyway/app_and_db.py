@@ -2,6 +2,7 @@ from anyway import utilities
 from flask_sqlalchemy import SQLAlchemy
 import flask_restx
 from http import HTTPStatus
+from flask import request, Response
 
 from anyway.backend_constants import BE_CONST
 from anyway.config import SERVER_ENV
@@ -27,10 +28,33 @@ db = SQLAlchemy(app)
 api = FlexRootApi(app, doc="/swagger")
 
 
-def get_cors_config() -> dict:
-    cors_site_list = BE_CONST.ANYWAY_CORS_SITE_LIST_PROD
+def get_cors_site_list() -> list:
+    """Our own sites, plus localhost when SERVER_ENV=dev."""
     if SERVER_ENV == "dev":
-        cors_site_list = BE_CONST.ANYWAY_CORS_SITE_LIST_DEV
+        return BE_CONST.ANYWAY_CORS_SITE_LIST_DEV
+    return BE_CONST.ANYWAY_CORS_SITE_LIST_PROD
+
+
+# paths that anyone may read anonymously, but only our own sites with credentials
+CREDENTIALS_FOR_OWN_SITES_PATHS = ("/involved",)
+
+
+def allow_credentials_for_own_sites(response: Response) -> Response:
+    """after_request hook: allow credentials (the login cookie) on
+    CREDENTIALS_FOR_OWN_SITES_PATHS only for requests from our own sites.
+    flask-cors adds Access-Control-Allow-Origin for every origin on these paths;
+    without Access-Control-Allow-Credentials the browser won't send the cookie
+    from other sites."""
+    origin = request.headers.get("Origin")
+    if origin and request.path.startswith(CREDENTIALS_FOR_OWN_SITES_PATHS):
+        response.vary.add("Origin")
+        if origin in get_cors_site_list():
+            response.headers["Access-Control-Allow-Credentials"] = "true"
+    return response
+
+
+def get_cors_config() -> dict:
+    cors_site_list = get_cors_site_list()
 
     return {
         r"/location-subscription": {"origins": "*"},
@@ -46,9 +70,10 @@ def get_cors_config() -> dict:
         r"/api/segments-by-segment": {"origins": "*"},
         r"/api/city": {"origins": "*"},
         r"/city": {"origins": "*"},
-        # safety-data: user grants (e.g. polygon filtering) come from the login cookie,
-        # so only our own sites may send credentials (plus localhost when SERVER_ENV=dev)
-        r"/involved/*": {"origins": cors_site_list, "supports_credentials": True},
+        # safety-data: any site may read anonymously, but user grants (e.g. polygon
+        # filtering) come from the login cookie, so credentials are allowed only for our
+        # own sites - see allow_credentials_for_own_sites
+        r"/involved/*": {"origins": "*", "supports_credentials": False},
         r"/api/comments": {"origins": "*"},
         r"/api/latest-cbs-update-date": {"origins": "*"},
         r"/authorize/*": {"origins": cors_site_list, "supports_credentials": True},

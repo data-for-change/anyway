@@ -9,9 +9,8 @@ As a developer you can do one of both:
 * Use the container to write your code (using vim/nano or any other GNU text editing tool - not recommended)
 * Use a git repo cloned to your local machine and use the container as a remote server running the app
 
-The container loads itself with the command given in the instructions, it has the DB on it, deployed and ready to work (at /anyway/local.db)
+The containers start with the command given in the instructions: the app, and a Postgres DB container restored from a DB dump.
 With every local code change, the container would restart itself and the changes would be immediately available in your web browser.
-The current image is based on an Ubuntu linux with java.
 
 Read more on the docker [Github project](https://github.com/docker/docker)
 
@@ -63,12 +62,12 @@ To remove all unused artifacts Docker has produced, run `docker system prune -f`
 **9.** **You're all set!** ANYWAY is up and running with the DB data - connect to http://127.0.0.1:8080
 Note - you won't see the map since the key works in production.
 If you need to see the map contact atalya via slack to get a developer key.  
-The developer key need to replace the production key in the file /anyway/blob/dev/templates/index.html where you can find: "https://maps.googleapis.com/maps/api/js?key=AIzaSyDUIWsBLkvIUwzLHMHos9qFebyJ63hEG2M&libraries=places,visualization&language=iw" (google maps url)
+The developer key need to replace the production key in the file /anyway/blob/dev/templates/index.html where you can find: "https://maps.googleapis.com/maps/api/js?key=<PRODUCTION_KEY>&libraries=places,visualization&language=iw" (google maps url)
 So if the developer key is "12345" the new url need to be is: "https://maps.googleapis.com/maps/api/js?key=12345&libraries=places,visualization&language=iw"
 
-**9.** To stop the containers run: `docker-compose down`
+**10.** To stop the containers run: `docker-compose down`
 
-**10.** To restore fresh DB data, delete all existing volumes: `docker-compose down -v` then restart from step 6 
+**11.** To restore fresh DB data, delete all existing volumes: `docker-compose down -v` then restart from step 6 
 
 **For Windows:**
 You have three options: 
@@ -120,12 +119,16 @@ To remove all unused artifacts Docker has produced, run `docker system prune -f`
 **9.** **You're all set!** ANYWAY is up and running with the DB data - connect to http://127.0.0.1:8080
 Note - you won't see the map since the key works in production.
 You now need to see the map for development, so contact us via email [anyway@anyway.co.il](mailto:anyway@anyway.co.il) to get a developer key.  
-The developer key needs to replace the production key in the file /anyway/blob/dev/templates/index.html where you can find: "https://maps.googleapis.com/maps/api/js?key=AIzaSyDUIWsBLkvIUwzLHMHos9qFebyJ63hEG2M&libraries=places,visualization&language=iw" (google maps url)
+The developer key needs to replace the production key in the file /anyway/blob/dev/templates/index.html where you can find: "https://maps.googleapis.com/maps/api/js?key=<PRODUCTION_KEY>&libraries=places,visualization&language=iw" (google maps url)
 So, for example, if the developer key is "12345" the new url need to be is: "https://maps.googleapis.com/maps/api/js?key=12345&libraries=places,visualization&language=iw"
 
-**9.** To stop the containers run: `sudo docker-compose down`
+**10.** To stop the containers run: `sudo docker-compose down`
 
-**10.** To restore fresh DB data, delete all existing volumes: `docker-compose down -v` then restart from step 7
+**11.** To restore fresh DB data, delete all existing volumes: `docker-compose down -v` then restart from step 7
+
+Working on the safety-data client
+-----------------------
+To run the safety-data client against this local backend (safety-data tables, login, grants), see [SAFETY_DATA_LOCAL_DEV](SAFETY_DATA_LOCAL_DEV.md).
 
 Using VSCODE
 -----------------------

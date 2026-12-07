@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import MagicMock
 import pytest
-from anyway.views.safety_data.involved_query import InvolvedQuery
+from anyway.views.safety_data.involved_query import InvolvedQuery, ParamFilterExp
 from anyway.views.safety_data.involved_query_gb import InvolvedQuery_GB
 from anyway import app as flask_app
 
@@ -64,6 +65,23 @@ class TestInvolvedQuery(unittest.TestCase):
         ]
         actual = InvolvedQuery_GB.dictify_double_group_by(data)
         self.assertEqual(actual, expected)
+
+    def test_accident_id_filter(self):
+        query = MagicMock()
+        query.filter.return_value = query
+        _, _, _, count = ParamFilterExp.add_params_filter(
+            query, {"aid": ["123"], "sy": ["2019"], "ey": ["2019"], "pc": ["1"]}
+        )
+        self.assertFalse(count)
+        self.assertEqual(4, query.filter.call_count)
+        self.assertIn(
+            "safety_data_accident.accident_id", str(query.filter.call_args_list[0].args[0])
+        )
+
+    def test_accident_id_filter_rejects_non_digits(self):
+        query = MagicMock()
+        with self.assertRaises(ValueError):
+            ParamFilterExp.add_params_filter(query, {"aid": ["abc"]})
 
     @pytest.mark.skip(reason="Infographic test disabled")
     @pytest.mark.usefixtures("cbs_cities")

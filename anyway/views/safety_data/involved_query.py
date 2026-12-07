@@ -138,7 +138,9 @@ class InvolvedQuery:
             db.session.query(
                 SDAccident.accident_timestamp,
                 AccidentType.accident_type_hebrew,
+                SDAccident.accident_id,
                 SDAccident.accident_year,
+                SDAccident.provider_code,
                 City.heb_name.label("accident_yishuv_name"),
                 SDAccident.day_in_week.label("day_in_week_hebrew"),
                 DayNight.day_night_hebrew,
@@ -509,6 +511,10 @@ class ParamFilterExp:
         },
         "pc": {
             "col": [SDAccident.provider_code],
+        },
+        # accident id - use with sy/ey and pc to get all casualties of one accident
+        "aid": {
+            "col": [SDAccident.accident_id],
         },
     }
 

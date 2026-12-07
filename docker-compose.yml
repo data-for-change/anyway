@@ -10,6 +10,8 @@ services:
     environment:
       - DATABASE_URL=postgresql://anyway:anyway@db/anyway
       - FLASK_ENV=development
+      # set SERVER_ENV=dev in your local .env to allow localhost in CORS (see docs/SAFETY_DATA_LOCAL_DEV.md)
+      - SERVER_ENV
       - TWITTER_CONSUMER_KEY
       - TWITTER_CONSUMER_SECRET
       - TWITTER_ACCESS_KEY

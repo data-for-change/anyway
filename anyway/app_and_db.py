@@ -46,7 +46,9 @@ def get_cors_config() -> dict:
         r"/api/segments-by-segment": {"origins": "*"},
         r"/api/city": {"origins": "*"},
         r"/city": {"origins": "*"},
-        r"/involved/*": {"origins": "*"},
+        # safety-data: user grants (e.g. polygon filtering) come from the login cookie,
+        # so only our own sites may send credentials (plus localhost when SERVER_ENV=dev)
+        r"/involved/*": {"origins": cors_site_list, "supports_credentials": True},
         r"/api/comments": {"origins": "*"},
         r"/api/latest-cbs-update-date": {"origins": "*"},
         r"/authorize/*": {"origins": cors_site_list, "supports_credentials": True},

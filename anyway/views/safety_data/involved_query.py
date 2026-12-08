@@ -535,6 +535,9 @@ class ParamFilterExp:
                 count = True
             elif not all([x.isdigit() for x in v]):
                 param_ok = False
+            elif not all([int(x) <= ParamFilterExp.max_filter_value(k) for x in v]):
+                # too big for the DB column: a 400 here instead of a DB error (500)
+                param_ok = False
             elif k == "page_number":
                 if param_ok and len(v) == 1 and int(v[0]) >= 0:
                     p_num = int(v[0])
@@ -568,6 +571,17 @@ class ParamFilterExp:
         if add_pagination and not count:
             query = query.offset(p_num * p_size).limit(p_size)
         return query, p_num, p_size, count
+
+    MAX_INTEGER = 2**31 - 1  # postgres integer
+    MAX_BIGINT = 2**63 - 1  # postgres bigint
+    BIGINT_FILTERS = {"aid"}
+
+    @staticmethod
+    def max_filter_value(param: str) -> int:
+        """Largest value a numeric filter may have, by its DB column type."""
+        if param in ParamFilterExp.BIGINT_FILTERS:
+            return ParamFilterExp.MAX_BIGINT
+        return ParamFilterExp.MAX_INTEGER
 
     @staticmethod
     def validate_accident_id_filter(params: Dict[str, List[str]]) -> None:

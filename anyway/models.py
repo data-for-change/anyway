@@ -2909,7 +2909,7 @@ class TelegramForwardedMessages(Base):
 
 class SDAccident(Base):
     __tablename__ = "safety_data_accident"
-    accident_id = Column(Integer(), primary_key=True, nullable=False)
+    accident_id = Column(BigInteger(), primary_key=True, nullable=False)
     accident_year = Column(Integer(), primary_key=True, nullable=False)
     provider_code = Column(Integer(), primary_key=True, nullable=False)
     accident_month = Column(Integer())

@@ -97,6 +97,25 @@ class TestInvolvedQuery(unittest.TestCase):
             with self.subTest(params=params), self.assertRaises(ValueError):
                 ParamFilterExp.add_params_filter(MagicMock(), params)
 
+    def test_too_big_numbers_are_rejected(self):
+        base = {"sy": ["2019"], "ey": ["2019"], "pc": ["1"]}
+        for params in [
+            {**base, "aid": [str(2**63)]},  # beyond bigint
+            {**base, "city": [str(2**31)]},  # beyond integer
+        ]:
+            query = MagicMock()
+            query.filter.return_value = query
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                ParamFilterExp.add_params_filter(query, params)
+
+    def test_big_accident_id_is_accepted(self):
+        query = MagicMock()
+        query.filter.return_value = query
+        ParamFilterExp.add_params_filter(
+            query, {"aid": [str(2**63 - 1)], "sy": ["2019"], "ey": ["2019"], "pc": ["1"]}
+        )
+        self.assertEqual(4, query.filter.call_count)
+
     def test_base_query_returns_accident_id_and_provider_code(self):
         with flask_app.app_context():
             names = [c["name"] for c in InvolvedQuery().get_base_query().column_descriptions]

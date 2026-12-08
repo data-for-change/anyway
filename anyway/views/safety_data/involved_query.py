@@ -529,6 +529,7 @@ class ParamFilterExp:
         p_size = InvolvedQuery.PAGE_SIZE_DEFAULT
         param_ok = True
         count = False
+        ParamFilterExp.validate_accident_id_filter(params)
         for k, v in params.items():
             if k == "count":
                 count = True
@@ -567,6 +568,18 @@ class ParamFilterExp:
         if add_pagination and not count:
             query = query.offset(p_num * p_size).limit(p_size)
         return query, p_num, p_size, count
+
+    @staticmethod
+    def validate_accident_id_filter(params: Dict[str, List[str]]) -> None:
+        """accident_id is unique only per provider and year, so `aid` must come with
+        a single year (sy == ey) and a single provider code (pc)."""
+        if "aid" not in params:
+            return
+        sy, ey, pc = params.get("sy", []), params.get("ey", []), params.get("pc", [])
+        if not (len(sy) == 1 and sy == ey and len(pc) == 1):
+            msg = f"aid filter requires a single year (sy=ey) and pc: {params}"
+            logging.error(msg)
+            raise ValueError(msg)
 
     @staticmethod
     def add_vcl_filter(query, values: List[str]):

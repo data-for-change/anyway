@@ -80,8 +80,28 @@ class TestInvolvedQuery(unittest.TestCase):
 
     def test_accident_id_filter_rejects_non_digits(self):
         query = MagicMock()
+        query.filter.return_value = query
         with self.assertRaises(ValueError):
-            ParamFilterExp.add_params_filter(query, {"aid": ["abc"]})
+            ParamFilterExp.add_params_filter(
+                query, {"aid": ["abc"], "sy": ["2019"], "ey": ["2019"], "pc": ["1"]}
+            )
+
+    def test_accident_id_filter_requires_single_year_and_provider(self):
+        for params in [
+            {"aid": ["123"]},
+            {"aid": ["123"], "sy": ["2019"], "ey": ["2019"]},
+            {"aid": ["123"], "sy": ["2019"], "pc": ["1"]},
+            {"aid": ["123"], "sy": ["2018"], "ey": ["2019"], "pc": ["1"]},
+            {"aid": ["123"], "sy": ["2019"], "ey": ["2019"], "pc": ["1", "3"]},
+        ]:
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                ParamFilterExp.add_params_filter(MagicMock(), params)
+
+    def test_base_query_returns_accident_id_and_provider_code(self):
+        with flask_app.app_context():
+            names = [c["name"] for c in InvolvedQuery().get_base_query().column_descriptions]
+        for name in ["accident_id", "accident_year", "provider_code"]:
+            self.assertIn(name, names)
 
     @pytest.mark.skip(reason="Infographic test disabled")
     @pytest.mark.usefixtures("cbs_cities")

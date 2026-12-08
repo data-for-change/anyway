@@ -62,12 +62,11 @@ To remove all unused artifacts Docker has produced, run `docker system prune -f`
 **9.** **You're all set!** ANYWAY is up and running with the DB data - connect to http://127.0.0.1:8080
 Note - you won't see the map since the key works in production.
 If you need to see the map contact atalya via slack to get a developer key.  
-The developer key need to replace the production key in the file /anyway/blob/dev/templates/index.html where you can find: "https://maps.googleapis.com/maps/api/js?key=<PRODUCTION_KEY>&libraries=places,visualization&language=iw" (google maps url)
-So if the developer key is "12345" the new url need to be is: "https://maps.googleapis.com/maps/api/js?key=12345&libraries=places,visualization&language=iw"
+Put the developer key in `DEFAULT_MAPS_API_KEY` in `anyway/flask_app.py` (locally only, don't commit it).
 
 **10.** To stop the containers run: `docker-compose down`
 
-**11.** To restore fresh DB data, delete all existing volumes: `docker-compose down -v` then restart from step 6 
+**11.** To restore fresh DB data, delete all existing volumes: `docker-compose down -v` then restart from step 7 
 
 **For Windows:**
 You have three options: 
@@ -118,9 +117,8 @@ To remove all unused artifacts Docker has produced, run `docker system prune -f`
 
 **9.** **You're all set!** ANYWAY is up and running with the DB data - connect to http://127.0.0.1:8080
 Note - you won't see the map since the key works in production.
-You now need to see the map for development, so contact us via email [anyway@anyway.co.il](mailto:anyway@anyway.co.il) to get a developer key.  
-The developer key needs to replace the production key in the file /anyway/blob/dev/templates/index.html where you can find: "https://maps.googleapis.com/maps/api/js?key=<PRODUCTION_KEY>&libraries=places,visualization&language=iw" (google maps url)
-So, for example, if the developer key is "12345" the new url need to be is: "https://maps.googleapis.com/maps/api/js?key=12345&libraries=places,visualization&language=iw"
+To see the map in development, contact us via email [anyway@anyway.co.il](mailto:anyway@anyway.co.il) to get a developer key.  
+Put the developer key in `DEFAULT_MAPS_API_KEY` in `anyway/flask_app.py` (locally only, don't commit it).
 
 **10.** To stop the containers run: `sudo docker-compose down`
 

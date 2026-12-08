@@ -9,7 +9,7 @@ For client-only work that needs no login, the client can keep using the producti
 > ⚠️ Production doesn't accept the login cookie from localhost, on purpose. Features that need login can only be tested against a local backend.
 
 > **Requires** anyway [#2974](https://github.com/data-for-change/anyway/pull/2974) (backend: `SERVER_ENV` and login settings in docker-compose, CORS with credentials, local cookies)
-> and safety-data-client [#116](https://github.com/data-for-change/safety-data-client/pull/116) (the client sends the login cookie).
+> and safety-data-client [#118](https://github.com/data-for-change/safety-data-client/pull/118) (the client sends the login cookie).
 
 ## 1. Run anyway locally
 
@@ -56,7 +56,7 @@ or try an older year that your DB copy has.
 
 ## 3. Point the client at the local backend
 
-In the safety-data-client folder, create `.env.local` (git-ignored; a `.env.dev_local` file, if you have one, would take precedence):
+In the safety-data-client folder, on the `dev` branch (where client development happens), create `.env.local` (git-ignored; a `.env.dev_local` file, if you have one, would take precedence):
 
 ```
 VITE_API_ANYWAY_URL=http://127.0.0.1:8080

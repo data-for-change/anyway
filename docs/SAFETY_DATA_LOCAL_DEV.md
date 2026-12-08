@@ -115,4 +115,5 @@ The polygon filter needs the `polygon_filtering` grant. The restored DB copy usu
 | Port 3000 is already in use | The infographics container is running: start with `--no-deps` (step 1), or `docker stop anyway-newsflash-infographics`. |
 | Login doesn't stick | `APP_SECRET_KEY` isn't set (step 1), or the client and API hosts differ (step 3). |
 | `/involved` returns empty data | The safety-data tables are empty (step 2). |
+| Old CBS-format data (old columns or values) | The DB was restored from the old dfc1 dump bucket (`dfc-anyway-partial-db-dumps`). The default is now the dfc2 bucket. The DB is restored only into an empty volume, so start over: `docker-compose down`, `docker volume rm <project>_db_data` (see `docker volume ls`), `docker-compose build db`, then step 1 again. |
 | Google says `redirect_uri_mismatch` | The OAuth client doesn't allow `http://127.0.0.1:8080/sd-callback/google` (step 4). |

@@ -138,7 +138,9 @@ class InvolvedQuery:
             db.session.query(
                 SDAccident.accident_timestamp,
                 AccidentType.accident_type_hebrew,
+                SDAccident.accident_id,
                 SDAccident.accident_year,
+                SDAccident.provider_code,
                 City.heb_name.label("accident_yishuv_name"),
                 SDAccident.day_in_week.label("day_in_week_hebrew"),
                 DayNight.day_night_hebrew,
@@ -510,6 +512,10 @@ class ParamFilterExp:
         "pc": {
             "col": [SDAccident.provider_code],
         },
+        # accident id - use with sy/ey and pc to get all casualties of one accident
+        "aid": {
+            "col": [SDAccident.accident_id],
+        },
     }
 
     def __init__(self):
@@ -523,10 +529,14 @@ class ParamFilterExp:
         p_size = InvolvedQuery.PAGE_SIZE_DEFAULT
         param_ok = True
         count = False
+        ParamFilterExp.validate_accident_id_filter(params)
         for k, v in params.items():
             if k == "count":
                 count = True
             elif not all([x.isdigit() for x in v]):
+                param_ok = False
+            elif not all([int(x) <= ParamFilterExp.max_filter_value(k) for x in v]):
+                # too big for the DB column: a 400 here instead of a DB error (500)
                 param_ok = False
             elif k == "page_number":
                 if param_ok and len(v) == 1 and int(v[0]) >= 0:
@@ -561,6 +571,29 @@ class ParamFilterExp:
         if add_pagination and not count:
             query = query.offset(p_num * p_size).limit(p_size)
         return query, p_num, p_size, count
+
+    MAX_INTEGER = 2**31 - 1  # postgres integer
+    MAX_BIGINT = 2**63 - 1  # postgres bigint
+    BIGINT_FILTERS = {"aid"}
+
+    @staticmethod
+    def max_filter_value(param: str) -> int:
+        """Largest value a numeric filter may have, by its DB column type."""
+        if param in ParamFilterExp.BIGINT_FILTERS:
+            return ParamFilterExp.MAX_BIGINT
+        return ParamFilterExp.MAX_INTEGER
+
+    @staticmethod
+    def validate_accident_id_filter(params: Dict[str, List[str]]) -> None:
+        """accident_id is unique only per provider and year, so `aid` must come with
+        a single year (sy == ey) and a single provider code (pc)."""
+        if "aid" not in params:
+            return
+        sy, ey, pc = params.get("sy", []), params.get("ey", []), params.get("pc", [])
+        if not (len(sy) == 1 and sy == ey and len(pc) == 1):
+            msg = f"aid filter requires a single year (sy=ey) and pc: {params}"
+            logging.error(msg)
+            raise ValueError(msg)
 
     @staticmethod
     def add_vcl_filter(query, values: List[str]):

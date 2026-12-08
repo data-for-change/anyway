@@ -579,14 +579,14 @@ Update a user's organization membership.
 **Request Body:**
 ```json
 {
-  "user_email": "user@example.com",
-  "org_name": "Ministry of Transportation"
+  "email": "user@example.com",
+  "org": "Ministry of Transportation"
 }
 ```
 
 **Field Descriptions:**
-- `user_email` (string, required): Email of the user
-- `org_name` (string, required): Name of the organization
+- `email` (string, required): Email of the user
+- `org` (string): Name of the organization. If missing, the user will be removed from any organization.
 
 **Success Response:**
 ```http

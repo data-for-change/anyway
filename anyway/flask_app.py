@@ -23,7 +23,7 @@ from werkzeug.exceptions import BadRequestKeyError
 import json
 
 from anyway import utilities, secrets
-from anyway.app_and_db import api, get_cors_config
+from anyway.app_and_db import api, get_cors_config, allow_credentials_for_own_sites
 from anyway.clusters_calculator import retrieve_clusters
 from anyway.config import ENTRIES_PER_PAGE
 from anyway.constants import CONST
@@ -111,11 +111,16 @@ DEFAULT_MAPS_API_KEY = "AIzaSyANaM04RFXP3JjhIE-VlJVpLpJTU_SkE0c"
 
 app.config.from_object(__name__)
 app.config["SWAGGER_UI_DOC_EXPANSION"] = "list"
-app.config["SESSION_COOKIE_SAMESITE"] = "none"
 # Only use Secure cookies in production (HTTPS). For local development (HTTP), set to False
 is_production = os.getenv("FLASK_ENV") != "development"
 app.config["SESSION_COOKIE_SECURE"] = is_production
 app.config["REMEMBER_COOKIE_SECURE"] = is_production
+# Production: SameSite=None so our sites on other domains can use the login cookie.
+# Local development (HTTP): browsers reject SameSite=None without Secure, so use Lax;
+# the client on 127.0.0.1:3000 and the API on 127.0.0.1:8080 are the same site.
+cookie_samesite = "none" if is_production else "Lax"
+app.config["SESSION_COOKIE_SAMESITE"] = cookie_samesite
+app.config["REMEMBER_COOKIE_SAMESITE"] = cookie_samesite
 app.config["BABEL_DEFAULT_LOCALE"] = "he"
 app.config["OAUTH_CREDENTIALS"] = {
     "facebook": {"id": secrets.get("FACEBOOK_KEY"), "secret": secrets.get("FACEBOOK_SECRET")},
@@ -200,6 +205,7 @@ assets.register(
 )
 
 CORS(app, resources=get_cors_config(), supports_credentials=True)
+app.after_request(allow_credentials_for_own_sites)
 
 jinja_environment = jinja2.Environment(
     autoescape=True,

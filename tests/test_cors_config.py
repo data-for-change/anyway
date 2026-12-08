@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from flask import Flask
 from flask_cors import CORS
@@ -69,13 +71,30 @@ def test_preflight(monkeypatch, origin, credentials):
     assert res.headers.get(ACAC) == credentials
 
 
-def test_other_paths_unchanged(monkeypatch):
+def test_no_origin_still_varies_on_origin(monkeypatch):
     client = make_client(monkeypatch, "prod")
+    res = client.get("/involved")
+    assert "Origin" in res.headers.get("Vary", "")
 
-    @client.application.route("/city")
-    def city():
-        return "ok"
 
-    res = client.get("/city", headers={"Origin": OTHER_SITE})
+def test_real_app_registers_the_hook():
+    """The real anyway app (not a copy of its setup): a 404 under /involved needs no DB
+    but still goes through CORS and the after_request hook."""
+    from anyway.flask_app import app as real_app
+
+    client = real_app.test_client()
+    res = client.get("/involved/no-such-path", headers={"Origin": SAFETY_DATA_PROD})
+    assert res.headers.get(ACAO) == SAFETY_DATA_PROD
+    assert res.headers.get(ACAC) == "true"
+    res = client.get("/involved/no-such-path", headers={"Origin": OTHER_SITE})
     assert res.headers.get(ACAO) == OTHER_SITE
-    assert res.headers.get(ACAC) == "true"  # as before this change
+    assert res.headers.get(ACAC) is None
+
+
+def test_cookies_samesite_by_environment():
+    """SameSite=None needs Secure, which local development (HTTP) doesn't have."""
+    from anyway.flask_app import app as real_app
+
+    expected = "Lax" if os.getenv("FLASK_ENV") == "development" else "none"
+    assert real_app.config["SESSION_COOKIE_SAMESITE"] == expected
+    assert real_app.config["REMEMBER_COOKIE_SAMESITE"] == expected

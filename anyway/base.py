@@ -47,7 +47,7 @@ def _set_cookie_hijack(response: Response) -> None:
         path=path,
         secure=secure,
         httponly=httponly,
-        samesite="none",
+        samesite=config.get("REMEMBER_COOKIE_SAMESITE", "none"),
     )
 
 
@@ -67,5 +67,5 @@ def _clear_cookie_hijack(response: Response) -> None:
         path=path,
         secure=secure,
         httponly=httponly,
-        samesite="none",
+        samesite=config.get("REMEMBER_COOKIE_SAMESITE", "none"),
     )

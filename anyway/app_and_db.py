@@ -45,11 +45,13 @@ def allow_credentials_for_own_sites(response: Response) -> Response:
     flask-cors adds Access-Control-Allow-Origin for every origin on these paths;
     without Access-Control-Allow-Credentials the browser won't send the cookie
     from other sites."""
+    if not request.path.startswith(CREDENTIALS_FOR_OWN_SITES_PATHS):
+        return response
+    # the CORS headers depend on the Origin (also when there is none), so caches must too
+    response.vary.add("Origin")
     origin = request.headers.get("Origin")
-    if origin and request.path.startswith(CREDENTIALS_FOR_OWN_SITES_PATHS):
-        response.vary.add("Origin")
-        if origin in get_cors_site_list():
-            response.headers["Access-Control-Allow-Credentials"] = "true"
+    if origin and origin in get_cors_site_list():
+        response.headers["Access-Control-Allow-Credentials"] = "true"
     return response
 
 

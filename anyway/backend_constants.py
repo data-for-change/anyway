@@ -56,7 +56,6 @@ class BackEndConstants(object):
         "https://media.anyway.co.il",
         "https://dev.anyway.co.il",
         "https://safety-data.anyway.co.il",
-        "https://www.safety-data.anyway.co.il",
         "https://safety-data.dfc2.anyway.co.il",
     ]
 

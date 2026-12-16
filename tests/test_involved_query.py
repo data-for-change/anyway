@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import MagicMock
 import pytest
-from anyway.views.safety_data.involved_query import InvolvedQuery
+from anyway.views.safety_data.involved_query import InvolvedQuery, ParamFilterExp
 from anyway.views.safety_data.involved_query_gb import InvolvedQuery_GB
 from anyway import app as flask_app
 
@@ -64,6 +65,62 @@ class TestInvolvedQuery(unittest.TestCase):
         ]
         actual = InvolvedQuery_GB.dictify_double_group_by(data)
         self.assertEqual(actual, expected)
+
+    def test_accident_id_filter(self):
+        query = MagicMock()
+        query.filter.return_value = query
+        _, _, _, count = ParamFilterExp.add_params_filter(
+            query, {"aid": ["123"], "sy": ["2019"], "ey": ["2019"], "pc": ["1"]}
+        )
+        self.assertFalse(count)
+        self.assertEqual(4, query.filter.call_count)
+        self.assertIn(
+            "safety_data_accident.accident_id", str(query.filter.call_args_list[0].args[0])
+        )
+
+    def test_accident_id_filter_rejects_non_digits(self):
+        query = MagicMock()
+        query.filter.return_value = query
+        with self.assertRaises(ValueError):
+            ParamFilterExp.add_params_filter(
+                query, {"aid": ["abc"], "sy": ["2019"], "ey": ["2019"], "pc": ["1"]}
+            )
+
+    def test_accident_id_filter_requires_single_year_and_provider(self):
+        for params in [
+            {"aid": ["123"]},
+            {"aid": ["123"], "sy": ["2019"], "ey": ["2019"]},
+            {"aid": ["123"], "sy": ["2019"], "pc": ["1"]},
+            {"aid": ["123"], "sy": ["2018"], "ey": ["2019"], "pc": ["1"]},
+            {"aid": ["123"], "sy": ["2019"], "ey": ["2019"], "pc": ["1", "3"]},
+        ]:
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                ParamFilterExp.add_params_filter(MagicMock(), params)
+
+    def test_too_big_numbers_are_rejected(self):
+        base = {"sy": ["2019"], "ey": ["2019"], "pc": ["1"]}
+        for params in [
+            {**base, "aid": [str(2**63)]},  # beyond bigint
+            {**base, "city": [str(2**31)]},  # beyond integer
+        ]:
+            query = MagicMock()
+            query.filter.return_value = query
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                ParamFilterExp.add_params_filter(query, params)
+
+    def test_big_accident_id_is_accepted(self):
+        query = MagicMock()
+        query.filter.return_value = query
+        ParamFilterExp.add_params_filter(
+            query, {"aid": [str(2**63 - 1)], "sy": ["2019"], "ey": ["2019"], "pc": ["1"]}
+        )
+        self.assertEqual(4, query.filter.call_count)
+
+    def test_base_query_returns_accident_id_and_provider_code(self):
+        with flask_app.app_context():
+            names = [c["name"] for c in InvolvedQuery().get_base_query().column_descriptions]
+        for name in ["accident_id", "accident_year", "provider_code"]:
+            self.assertIn(name, names)
 
     @pytest.mark.skip(reason="Infographic test disabled")
     @pytest.mark.usefixtures("cbs_cities")

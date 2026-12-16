@@ -10,6 +10,12 @@ services:
     environment:
       - DATABASE_URL=postgresql://anyway:anyway@db/anyway
       - FLASK_ENV=development
+      # set SERVER_ENV=dev in your local .env to let localhost use the login cookie (CORS)
+      - SERVER_ENV
+      # needed for login (set them in your local .env)
+      - GOOGLE_LOGIN_CLIENT_ID
+      - GOOGLE_LOGIN_CLIENT_SECRET
+      - APP_SECRET_KEY
       - TWITTER_CONSUMER_KEY
       - TWITTER_CONSUMER_SECRET
       - TWITTER_ACCESS_KEY

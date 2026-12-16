@@ -31,6 +31,11 @@ class Errors:
     BR_USER_NOT_IN_ORG = 27
     BR_USER_ALREADY_IN_ORG = 28
     BR_BAD_FIELD = 29
+    BR_NO_ORGANIZATION = 30
+    BR_NOT_ORG_MEMBER = 31
+    BR_POLYGON_NOT_FOUND = 32
+    BR_POLYGON_EXISTS = 33
+    BR_BAD_POLYGON = 34
 
 
 ERROR_TO_STRING_DICT = {
@@ -63,6 +68,11 @@ ERROR_TO_STRING_DICT = {
     Errors.BR_USER_NOT_IN_ORG: "Bad Request (User is not in org {}).",
     Errors.BR_USER_ALREADY_IN_ORG: "Bad Request (User is already in org).",
     Errors.BR_BAD_FIELD: "Bad Request (Bad field).",
+    Errors.BR_NO_ORGANIZATION: "Forbidden (User does not belong to an organization).",
+    Errors.BR_NOT_ORG_MEMBER: "Forbidden (User does not belong to organization {}).",
+    Errors.BR_POLYGON_NOT_FOUND: "Not Found (Polygon {} not found).",
+    Errors.BR_POLYGON_EXISTS: "Conflict (Polygon name {} already exists in organization {}).",
+    Errors.BR_BAD_POLYGON: "Bad Request ({}).",
 }
 
 ERROR_TO_HTTP_CODE_DICT = {
@@ -95,6 +105,11 @@ ERROR_TO_HTTP_CODE_DICT = {
     Errors.BR_USER_NOT_IN_ORG: HTTPStatus.BAD_REQUEST,
     Errors.BR_USER_ALREADY_IN_ORG: HTTPStatus.BAD_REQUEST,
     Errors.BR_BAD_FIELD: HTTPStatus.BAD_REQUEST,
+    Errors.BR_NO_ORGANIZATION: HTTPStatus.FORBIDDEN,
+    Errors.BR_NOT_ORG_MEMBER: HTTPStatus.FORBIDDEN,
+    Errors.BR_POLYGON_NOT_FOUND: HTTPStatus.NOT_FOUND,
+    Errors.BR_POLYGON_EXISTS: HTTPStatus.CONFLICT,
+    Errors.BR_BAD_POLYGON: HTTPStatus.BAD_REQUEST,
 }
 
 

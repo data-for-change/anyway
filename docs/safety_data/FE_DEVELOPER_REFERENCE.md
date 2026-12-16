@@ -6,6 +6,7 @@ This guide provides a comprehensive reference for Safety Data developers working
 - [Overview](#overview)
 - [Authentication Flow](#authentication-flow)
 - [API Endpoints](#api-endpoints)
+- [Saved Polygons](#saved-polygons)
 - [Code Examples](#code-examples)
 - [Error Handling](#error-handling)
 - [Best Practices](#best-practices)
@@ -108,7 +109,7 @@ fetch('https://api.anyway.co.il/logout', {
 
 ## API Endpoints
 
-All Safety Data endpoints are prefixed with `/sd-user/` (except OAuth endpoints which use `/sd-authorize/` and `/sd-callback/`).
+All Safety Data user endpoints are prefixed with `/sd-user/`. The exceptions are the OAuth endpoints, which use `/sd-authorize/` and `/sd-callback/`, and the saved polygon endpoints, which use `/sd-polygon`.
 
 ### Authentication Endpoints
 
@@ -151,6 +152,169 @@ All Safety Data endpoints are prefixed with `/sd-user/` (except OAuth endpoints 
 | GET | `/sd-user/get_organization_list` | Get all organizations |
 | POST | `/sd-user/add_organization` | Create organization |
 | POST | `/sd-user/update_user_org` | Update user's organization |
+
+### Saved Polygon Endpoints (Organization Members)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/sd-polygon` | List the polygons of all the user's organizations |
+| POST | `/sd-polygon` | Save a new polygon for one of the user's organizations |
+| GET | `/sd-polygon/<id>` | Get one polygon |
+| PUT | `/sd-polygon/<id>` | Change the name or coordinates of a polygon |
+| DELETE | `/sd-polygon/<id>` | Delete a polygon |
+
+See [Saved Polygons](#saved-polygons) for the details.
+
+---
+
+## Saved Polygons
+
+A user can save named polygons for an organization and use them later as the `geo` filter of `/involved` and `/involved/groupby`.
+
+### Access Rules
+
+- The user must be logged in as a Safety Data user. Send requests with `credentials: 'include'`, as for `/sd-user/*`.
+- The user must belong to at least one Safety Data organization. No role or grant is needed.
+- A user sees and changes only the polygons of the organizations the user belongs to. All members of an organization share its polygons.
+- A polygon of another organization returns `404`, the same as a polygon that does not exist.
+- A polygon name must be unique in its organization. Two organizations can use the same name.
+- The organization of a polygon cannot change after the polygon is created.
+
+### Polygon Format
+
+The coordinates use the same format as the `geo` filter of `/involved`:
+
+- A list of `[lon, lat]` points. Longitude comes first.
+- At least 4 points. The first point must equal the last point, to close the ring. A triangle is 3 points plus the first point again.
+- Longitude must be between -180 and 180. Latitude must be between -90 and 90.
+
+A polygon in a response:
+
+```json
+{
+  "id": 7,
+  "name": "Tel Aviv center",
+  "organization": "Anyway",
+  "coordinates": [[34.78, 32.07], [34.79, 32.07], [34.79, 32.08], [34.78, 32.08], [34.78, 32.07]]
+}
+```
+
+### List Polygons
+
+**Endpoint**: `GET /sd-polygon`
+
+**Response** (`200`): the polygons of all the user's organizations, ordered by `id`.
+
+```json
+{
+  "polygons": [
+    {"id": 7, "name": "Tel Aviv center", "organization": "Anyway", "coordinates": [[34.78, 32.07], ...]}
+  ]
+}
+```
+
+This response has the same shape as the `geo` filter of `/involved`. You can send it, or a subset of its `polygons`, as `geo` with no changes. The server ignores the extra `id`, `name` and `organization` fields. Do not send an empty `polygons` list as `geo`: the server rejects it with `400`.
+
+### Create a Polygon
+
+**Endpoint**: `POST /sd-polygon`
+
+**Body** (JSON, all fields required):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | 1 to 255 characters. The server removes leading and trailing spaces. |
+| `organization` | string | Name of a Safety Data organization the user belongs to. |
+| `coordinates` | array | The polygon, in the format above. |
+
+**Response** (`200`): the saved polygon, with its new `id`.
+
+### Get a Polygon
+
+**Endpoint**: `GET /sd-polygon/<id>`
+
+**Response** (`200`): the polygon.
+
+### Update a Polygon
+
+**Endpoint**: `PUT /sd-polygon/<id>`
+
+**Body** (JSON): `name`, `coordinates`, or both. Give at least one of them. Any other field gets `400`. This includes `organization`, because the organization cannot change.
+
+**Response** (`200`): the polygon after the change.
+
+### Delete a Polygon
+
+**Endpoint**: `DELETE /sd-polygon/<id>`
+
+**Response** (`200`): empty body.
+
+### Polygon Errors
+
+Polygon errors have this body:
+
+```json
+{
+  "error_code": 32,
+  "error_msg": "Not Found (Polygon 7 not found)."
+}
+```
+
+| HTTP Status | `error_code` | When |
+|-------------|--------------|------|
+| 400 | 5 | The body is not valid JSON. |
+| 400 | 34 | The polygon is not valid, a required field is missing, or the update has `organization` or another unknown field. `error_msg` names the problem. |
+| 401 | 25 | The user is not logged in, or is not a Safety Data user. |
+| 403 | 30 | The user does not belong to any Safety Data organization. |
+| 403 | 31 | On create: the user does not belong to the requested organization. |
+| 404 | 32 | No polygon with this `id` in the user's organizations. |
+| 409 | 33 | The organization already has a polygon with this name. |
+
+### Example: Manage Polygons and Filter by Them
+
+```javascript
+const API = 'https://api.anyway.co.il';
+
+const polygonRequest = async (path, method = 'GET', body) => {
+  const response = await fetch(`${API}${path}`, {
+    method,
+    credentials: 'include',
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(`${response.status}: ${error.error_msg}`);
+  }
+  return method === 'DELETE' ? null : response.json();
+};
+
+// Create
+const polygon = await polygonRequest('/sd-polygon', 'POST', {
+  name: 'Tel Aviv center',
+  organization: 'Anyway',
+  coordinates: [[34.78, 32.07], [34.79, 32.07], [34.79, 32.08], [34.78, 32.08], [34.78, 32.07]],
+});
+
+// Rename
+await polygonRequest(`/sd-polygon/${polygon.id}`, 'PUT', { name: 'TLV center' });
+
+// List, then use the saved polygons as the geo filter of /involved
+const { polygons } = await polygonRequest('/sd-polygon');
+if (polygons.length > 0) {
+  const involved = await fetch(`${API}/involved?sy=2023&ey=2024`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ geo: { polygons } }),
+  }).then((r) => r.json());
+}
+
+// Delete
+await polygonRequest(`/sd-polygon/${polygon.id}`, 'DELETE');
+```
+
+Filtering `/involved` by polygons also needs the `polygon_filtering` grant. Without it, `/involved` returns an error that names the missing grant.
 
 ---
 
@@ -583,6 +747,9 @@ if (hasRole(user, 'admins')) {
 - [ ] Admin can manage roles
 - [ ] Admin can manage organizations
 - [ ] Concurrent login works (same email, different apps)
+- [ ] Organization member can create, list, rename and delete polygons
+- [ ] Polygons of another organization return `404`
+- [ ] Saved polygons work as the `geo` filter of `/involved`
 
 ### Integration Testing Example
 

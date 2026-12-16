@@ -103,6 +103,7 @@ from anyway.telegram_accident_notifications import send_infographics_to_telegram
 from anyway.views.safety_data import involved_query_gb
 from anyway.views.safety_data import involved_query
 from anyway.views.safety_data import city_query
+from anyway.views.safety_data import polygons as sd_polygons
 from anyway.views.safety_data import sd_utils as sdu
 from anyway.request_params import get_latest_accident_date
 
@@ -1707,6 +1708,90 @@ def safety_involved_groupby():
     except Exception as e:
         logging.exception(e)
         return Response(e.args[0], http_client.INTERNAL_SERVER_ERROR)
+
+
+polygon_coordinates_field = fields.List(
+    fields.List(fields.Float),
+    description="Closed ring of [lon, lat] points, at least 4, first point equals last point",
+    example=[[34.78, 32.07], [34.79, 32.07], [34.79, 32.08], [34.78, 32.07]],
+)
+polygon_create_model = api.model(
+    "PolygonCreate",
+    {
+        "name": fields.String(required=True, example="Tel Aviv center"),
+        "organization": fields.String(required=True, example="Anyway"),
+        "coordinates": polygon_coordinates_field,
+    },
+)
+polygon_update_model = api.model(
+    "PolygonUpdate",
+    {
+        "name": fields.String(example="Tel Aviv center"),
+        "coordinates": polygon_coordinates_field,
+    },
+)
+polygon_model = api.model(
+    "Polygon",
+    {
+        "id": fields.Integer(example=1),
+        "name": fields.String(example="Tel Aviv center"),
+        "organization": fields.String(example="Anyway"),
+        "coordinates": polygon_coordinates_field,
+    },
+)
+polygon_list_model = api.model(
+    "PolygonList", {"polygons": fields.List(fields.Nested(polygon_model))}
+)
+
+
+@api.route("/sd-polygon")
+class SDPolygonList(Resource):
+    @api.doc("List the saved polygons of the user's organizations")
+    @api.response(200, "", polygon_list_model)
+    @api.response(401, "Unauthorized")
+    @api.response(403, "User does not belong to an organization")
+    def get(self):
+        return sd_polygons.list_polygons()
+
+    @api.doc("Save a new polygon for one of the user's organizations")
+    @api.expect(polygon_create_model)
+    @api.response(200, "", polygon_model)
+    @api.response(400, "Invalid polygon")
+    @api.response(401, "Unauthorized")
+    @api.response(403, "User does not belong to the organization")
+    @api.response(409, "Polygon name already exists in the organization")
+    def post(self):
+        return sd_polygons.create_polygon()
+
+
+@api.route("/sd-polygon/<int:polygon_id>")
+class SDPolygonItem(Resource):
+    @api.doc("Get a saved polygon")
+    @api.response(200, "", polygon_model)
+    @api.response(401, "Unauthorized")
+    @api.response(403, "User does not belong to an organization")
+    @api.response(404, "Polygon not found")
+    def get(self, polygon_id):
+        return sd_polygons.get_polygon(polygon_id)
+
+    @api.doc("Change the name or coordinates of a saved polygon")
+    @api.expect(polygon_update_model)
+    @api.response(200, "", polygon_model)
+    @api.response(400, "Invalid polygon, or the request tries to change the organization")
+    @api.response(401, "Unauthorized")
+    @api.response(403, "User does not belong to an organization")
+    @api.response(404, "Polygon not found")
+    @api.response(409, "Polygon name already exists in the organization")
+    def put(self, polygon_id):
+        return sd_polygons.update_polygon(polygon_id)
+
+    @api.doc("Delete a saved polygon")
+    @api.response(200, "")
+    @api.response(401, "Unauthorized")
+    @api.response(403, "User does not belong to an organization")
+    @api.response(404, "Polygon not found")
+    def delete(self, polygon_id):
+        return sd_polygons.delete_polygon(polygon_id)
 
 
 @app.route("/city", methods=["GET"])

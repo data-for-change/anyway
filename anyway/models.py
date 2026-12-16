@@ -35,6 +35,7 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     FetchedValue,
     text,
+    UniqueConstraint,
 )
 import sqlalchemy
 from sqlalchemy.orm import relationship, backref
@@ -2933,6 +2934,28 @@ class SDAccident(Base):
     latitude = Column(Float(), nullable=True)
     longitude = Column(Float(), nullable=True)
     geom = Column(Geometry("POINT", srid=4326), index=True)
+
+
+class SDPolygon(Base):
+    """A named polygon saved by an organization, for geospatial filtering of safety data."""
+
+    __tablename__ = "safety_data_polygon"
+    id = Column(BigInteger(), primary_key=True, autoincrement=True, nullable=False)
+    name = Column(String(255), nullable=False)
+    organization_id = Column(
+        BigInteger(),
+        ForeignKey("organization.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    geom = Column(Geometry("POLYGON", srid=4326), nullable=False)
+    created_by = Column(BigInteger(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    create_date = Column(DateTime(), nullable=False, server_default=text("now()"))
+    update_date = Column(DateTime(), nullable=False, server_default=text("now()"))
+    organization = relationship("Organization")
+    __table_args__ = (
+        UniqueConstraint("name", "organization_id", name="uq_safety_data_polygon_name_org"),
+    )
 
 
 class SDInvolved(Base):

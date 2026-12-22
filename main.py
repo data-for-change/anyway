@@ -312,6 +312,9 @@ def infographics_data_cache_for_road_segments():
     """Will refresh the infographics data cache"""
     from anyway.parsers.infographics_data_cache_updater import main_for_road_segments
 
+    # at DEBUG this rebuild logs ~337 MB per run (Airflow task fill-infographics-cache-for-road-segments,
+    # weekly); INFO keeps its start, end and timing lines, and any warnings or errors
+    logging.getLogger().setLevel(logging.INFO)
     return main_for_road_segments()
 
 
